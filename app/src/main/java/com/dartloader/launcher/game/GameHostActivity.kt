@@ -1,0 +1,498 @@
+package com.dartloader.launcher.game
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.res.AssetManager
+import android.content.res.Configuration
+import android.content.res.Resources
+import android.graphics.Color
+import android.graphics.Typeface
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.Choreographer
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import com.dartloader.launcher.MainActivity
+import com.dartloader.launcher.data.CrashSentinel
+import com.dartloader.launcher.data.ModRepository
+import com.dartloader.launcher.data.PreferencesStore
+import com.dartloader.launcher.nativebridge.NativeBridge
+import java.io.File
+import java.lang.reflect.Method
+
+/**
+ * Geode-style host activity running in the isolated `:game` process.
+ *
+ * Loads the unmodified Bloons TD 6 APK (DEX, split-APK assets, and native `libmain.so` /
+ * `libunity.so` / `libil2cpp.so`), initializes `libdartloader.so`, translates and maps enabled
+ * MelonLoader `.dll` mods into native ARM64 or ARM32 code, attaches to `libil2cpp.so`, installs
+ * Harmony patches, and hosts Unity's `UnityPlayer` (or Unity 6 `UnityPlayerForActivityOrService`)
+ * view inside this activity.
+ */
+class GameHostActivity : Activity(), Choreographer.FrameCallback {
+    companion object {
+        private const val TAG = "DartLoader/GameHost"
+        const val EXTRA_SAFE_MODE = "extra_safe_mode"
+        const val EXTRA_PACKAGE_NAME = "extra_package_name"
+
+        private val UNITY_PLAYER_CLASSES = listOf(
+            "com.unity3d.player.UnityPlayerForActivityOrService",
+            "com.unity3d.player.UnityPlayer"
+        )
+    }
+
+    private lateinit var sentinel: CrashSentinel
+    private var gameEnv: GameEnvironment? = null
+    private var unityPlayer: Any? = null
+    private var unityClass: Class<*>? = null
+    private var hostView: View? = null
+    private var frameLoopActive = false
+    private var runtimeBooted = false
+    private var il2cppAttached = false
+    private var extractedIl2CppPath: String = ""
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var attachAttempts = 0
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        requestWindowFeature(Window.FEATURE_NO_TITLE)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        super.onCreate(savedInstanceState)
+
+        sentinel = CrashSentinel(this)
+        sentinel.resetSessionLog()
+        sentinel.markLaunchStarted()
+
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            sentinel.recordCrash("Uncaught exception on ${thread.name}: ${throwable.message}", throwable)
+            prevHandler?.uncaughtException(thread, throwable)
+        }
+
+        val prefs = PreferencesStore(this)
+        val settings = prefs.load()
+        val safeMode = intent.getBooleanExtra(EXTRA_SAFE_MODE, settings.safeMode)
+        val pkgName = intent.getStringExtra(EXTRA_PACKAGE_NAME)?.ifBlank { null }
+            ?: settings.activePackageName
+
+        showStatusOverlay("Booting DartLoader", "Locating $pkgName...")
+
+        Thread({
+            try {
+                bootGame(pkgName, safeMode, settings.emitAotElf, prefs)
+            } catch (t: Throwable) {
+                Log.e(TAG, "Game host boot failed", t)
+                sentinel.recordCrash("Boot failed: ${t.message}", t)
+                mainHandler.post {
+                    showErrorOverlay("Failed to launch Bloons TD 6", t)
+                }
+            }
+        }, "DartLoader-Boot").start()
+    }
+
+    private fun logStep(msg: String) {
+        Log.i(TAG, msg)
+        sentinel.appendSessionLog("INFO", "GameHost", msg)
+        mainHandler.post {
+            if (unityPlayer == null) {
+                showStatusOverlay("Booting DartLoader", msg)
+            }
+        }
+    }
+
+    private fun bootGame(pkgName: String, safeMode: Boolean, emitAotElf: Boolean, prefs: PreferencesStore) {
+        if (!NativeBridge.ensureLoaded()) {
+            error("Could not load libdartloader.so: ${NativeBridge.loadError}")
+        }
+        val hostAbi = NativeBridge.hostAbi()
+        logStep("Runtime v${NativeBridge.version()} active ($hostAbi)")
+
+        val game = GamePackageLocator.locate(this, pkgName, hostAbi)
+            ?: error("Package '$pkgName' is not installed. Install Bloons TD 6 or pick a variant in Settings.")
+
+        if (hostAbi !in game.availableAbis && game.availableAbis.isNotEmpty()) {
+            error(
+                "ABI mismatch: DartLoader is running as $hostAbi, while $pkgName provides " +
+                    "${game.availableAbis.joinToString(", ")}. Install the matching split/ABI APK."
+            )
+        }
+        logStep("Found ${game.packageName} v${game.versionName} (${game.versionCode}), ${game.splitApkPaths.size} split APK(s)")
+
+        val libs = NativeLibExtractor.prepare(this, game, hostAbi) { logStep(it) }
+        val libMain = libs.file("libmain.so")
+        val libUnity = libs.file("libunity.so")
+        val libIl2Cpp = libs.file("libil2cpp.so")
+        if (libUnity == null || libIl2Cpp == null) {
+            error(
+                "Missing required Unity IL2CPP libraries for $hostAbi in ${libs.directory.absolutePath}. " +
+                    "Found: ${libs.libFiles.keys.sorted().joinToString(", ")}"
+            )
+        }
+        extractedIl2CppPath = libIl2Cpp.absolutePath
+
+        // Configure DartLoader native runtime and translate enabled mods before game startup
+        val repo = ModRepository(this, prefs)
+        NativeBridge.nativeConfigure(
+            repo.modsDir.absolutePath,
+            repo.cacheDir.absolutePath,
+            repo.prefsDir.absolutePath,
+            safeMode,
+            emitAotElf
+        )
+        val enabledMods = if (safeMode) emptyList() else repo.enabledModPaths()
+        logStep(if (safeMode) "Safe Mode enabled — 0 mods loaded" else "Translating ${enabledMods.size} enabled mod(s) to $hostAbi")
+        NativeBridge.nativeLoadMods(enabledMods.toTypedArray())
+
+        // Preload Unity native libraries in dependency order
+        val loadOrder = listOf("libc++_shared.so", "libmain.so", "libunity.so", "libil2cpp.so")
+        for (name in loadOrder) {
+            val f: File = libs.file(name) ?: continue
+            if (name == "libc++_shared.so") {
+                runCatching { System.load(f.absolutePath) }
+                continue
+            }
+            logStep("Loading ${f.name}...")
+            @SuppressLint("UnsafeDynamicallyLoadedCode")
+            try {
+                System.load(f.absolutePath)
+            } catch (ule: UnsatisfiedLinkError) {
+                // Unity may load libil2cpp lazily or via its own namespace; log and continue for libmain/libil2cpp
+                sentinel.appendSessionLog("WARN", "Loader", "System.load(${f.name}): ${ule.message}")
+                if (name == "libunity.so") throw ule
+            }
+        }
+        if (libMain == null) {
+            sentinel.appendSessionLog("WARN", "Loader", "libmain.so not present; relying on libunity.so directly")
+        }
+
+        // Build merged ClassLoader, Resources, and AssetManager referencing unmodified BTD6 APKs
+        logStep("Mounting BTD6 APK resources & DEX...")
+        val env = GameEnvironmentBuilder.build(this, game, libs)
+        gameEnv = env
+
+        mainHandler.post {
+            try {
+                attachUnityPlayer(env)
+            } catch (t: Throwable) {
+                Log.e(TAG, "UnityPlayer host failed", t)
+                sentinel.recordCrash("UnityPlayer initialization failed: ${t.message}", t)
+                showErrorOverlay("Failed to start UnityPlayer", t)
+            }
+        }
+    }
+
+    private fun attachUnityPlayer(env: GameEnvironment) {
+        var resolvedClass: Class<*>? = null
+        for (candidate in UNITY_PLAYER_CLASSES) {
+            resolvedClass = runCatching { env.gameClassLoader.loadClass(candidate) }.getOrNull()
+            if (resolvedClass != null) break
+        }
+        val cls = resolvedClass
+            ?: error("Could not locate UnityPlayer class inside ${env.game.packageName}")
+
+        // Some Unity versions call static UnityPlayer.loadNative(libDir) or resolve via Context.
+        invokeStaticIfPresent(cls, "loadNative", arrayOf(String::class.java), arrayOf(env.extractedLibs.directory.absolutePath))
+
+        val instance = instantiateUnityPlayer(cls, this)
+        unityClass = cls
+        unityPlayer = instance
+
+        // Unity 6 exposes getFrameLayout() / getView(); classic Unity extends FrameLayout directly
+        val view: View = when (instance) {
+            is View -> instance
+            else -> {
+                val v = invokeIfPresent(cls, instance, "getFrameLayout")
+                    ?: invokeIfPresent(cls, instance, "getView")
+                (v as? View) ?: error("Resolved ${cls.name} does not expose a host View")
+            }
+        }
+        hostView = view
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            addView(
+                view,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+        setContentView(root)
+        view.requestFocus()
+        applyImmersiveMode()
+
+        invokeIfPresent(cls, instance, "resume")
+        invokeIfPresent(cls, instance, "onResume")
+        invokeIfPresent(cls, instance, "windowFocusChanged", arrayOf(Boolean::class.javaPrimitiveType!!), arrayOf(true))
+
+        sentinel.appendSessionLog("INFO", "GameHost", "Hosted ${cls.name} successfully")
+        sentinel.markGameReady()
+
+        scheduleIl2CppAttach()
+        startFrameLoop()
+    }
+
+    private fun instantiateUnityPlayer(cls: Class<*>, activity: Activity): Any {
+        val wrapped = GameContextWrapper(activity, gameEnv!!)
+        // Prefer (Activity) or (Context) constructor
+        runCatching { return cls.getConstructor(Activity::class.java).newInstance(activity) }
+        runCatching { return cls.getConstructor(Context::class.java).newInstance(activity) }
+        runCatching { return cls.getConstructor(Context::class.java).newInstance(wrapped) }
+        // Try 2-arg (Context, IUnityPlayerLifecycleEvents) with null callback
+        val twoArg = cls.constructors.firstOrNull {
+            it.parameterTypes.size == 2 && Context::class.java.isAssignableFrom(it.parameterTypes[0])
+        }
+        if (twoArg != null) {
+            return twoArg.newInstance(activity, null)
+        }
+        error("No compatible constructor found on ${cls.name}")
+    }
+
+    private fun scheduleIl2CppAttach() {
+        if (il2cppAttached || attachAttempts >= 10) {
+            if (!runtimeBooted) {
+                runtimeBooted = true
+                NativeBridge.nativeDispatchInitialize()
+                NativeBridge.nativeDispatchLateInitialize()
+                sentinel.appendSessionLog("INFO", "MelonRuntime", "Dispatched OnInitializeMelon (il2cpp=$il2cppAttached)")
+            }
+            return
+        }
+        ++attachAttempts
+        val ok = NativeBridge.nativeAttachIl2Cpp(extractedIl2CppPath)
+        if (ok) {
+            il2cppAttached = true
+            sentinel.appendSessionLog("INFO", "IL2CPP", "Attached to libil2cpp.so on attempt #$attachAttempts")
+            // Re-run mod initialization & hook binding now that IL2CPP exports are live
+            val prefs = PreferencesStore(this)
+            val safeMode = intent.getBooleanExtra(EXTRA_SAFE_MODE, prefs.load().safeMode)
+            if (!safeMode) {
+                NativeBridge.nativeLoadMods(ModRepository(this, prefs).enabledModPaths().toTypedArray())
+            }
+            runtimeBooted = true
+            NativeBridge.nativeDispatchInitialize()
+            NativeBridge.nativeDispatchLateInitialize()
+        } else {
+            mainHandler.postDelayed({ scheduleIl2CppAttach() }, 350L)
+        }
+    }
+
+    private fun startFrameLoop() {
+        if (!frameLoopActive) {
+            frameLoopActive = true
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
+    private fun stopFrameLoop() {
+        frameLoopActive = false
+        Choreographer.getInstance().removeFrameCallback(this)
+    }
+
+    override fun doFrame(frameTimeNanos: Long) {
+        if (!frameLoopActive) return
+        if (runtimeBooted) {
+            NativeBridge.nativeDispatchUpdate()
+        }
+        Choreographer.getInstance().postFrameCallback(this)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyImmersiveMode() {
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+            )
+    }
+
+    // Override Context lookups once the unmodified BTD6 APK environment is mounted
+    override fun getClassLoader(): ClassLoader = gameEnv?.gameClassLoader ?: super.getClassLoader()
+    override fun getAssets(): AssetManager = gameEnv?.gameAssets ?: super.getAssets()
+    override fun getResources(): Resources = gameEnv?.gameResources ?: super.getResources()
+    override fun getApplicationInfo(): ApplicationInfo = gameEnv?.gameAppInfo ?: super.getApplicationInfo()
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        invokeIfPresent(unityClass, unityPlayer, "newIntent", arrayOf(Intent::class.java), arrayOf(intent))
+    }
+
+    override fun onResume() {
+        super.onResume()
+        invokeIfPresent(unityClass, unityPlayer, "resume")
+        invokeIfPresent(unityClass, unityPlayer, "onResume")
+        if (unityPlayer != null) startFrameLoop()
+    }
+
+    override fun onPause() {
+        stopFrameLoop()
+        invokeIfPresent(unityClass, unityPlayer, "pause")
+        invokeIfPresent(unityClass, unityPlayer, "onPause")
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        stopFrameLoop()
+        if (runtimeBooted) {
+            NativeBridge.nativeDispatchQuit()
+        }
+        sentinel.markCleanExit()
+        invokeIfPresent(unityClass, unityPlayer, "destroy")
+        invokeIfPresent(unityClass, unityPlayer, "quit")
+        super.onDestroy()
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        invokeIfPresent(unityClass, unityPlayer, "lowMemory")
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level == TRIM_MEMORY_RUNNING_CRITICAL) {
+            invokeIfPresent(unityClass, unityPlayer, "lowMemory")
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        invokeIfPresent(unityClass, unityPlayer, "configurationChanged", arrayOf(Configuration::class.java), arrayOf(newConfig))
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyImmersiveMode()
+        invokeIfPresent(unityClass, unityPlayer, "windowFocusChanged", arrayOf(Boolean::class.javaPrimitiveType!!), arrayOf(hasFocus))
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_MULTIPLE) {
+            val handled = invokeIfPresent(unityClass, unityPlayer, "injectEvent", arrayOf(android.view.InputEvent::class.java), arrayOf(event))
+            if (handled == true) return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        (invokeIfPresent(unityClass, unityPlayer, "onKeyUp", arrayOf(Int::class.javaPrimitiveType!!, KeyEvent::class.java), arrayOf(keyCode, event)) as? Boolean)
+            ?: super.onKeyUp(keyCode, event)
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
+        (invokeIfPresent(unityClass, unityPlayer, "onKeyDown", arrayOf(Int::class.javaPrimitiveType!!, KeyEvent::class.java), arrayOf(keyCode, event)) as? Boolean)
+            ?: super.onKeyDown(keyCode, event)
+
+    override fun onTouchEvent(event: MotionEvent): Boolean =
+        (invokeIfPresent(unityClass, unityPlayer, "onTouchEvent", arrayOf(MotionEvent::class.java), arrayOf(event)) as? Boolean)
+            ?: super.onTouchEvent(event)
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean =
+        (invokeIfPresent(unityClass, unityPlayer, "onGenericMotionEvent", arrayOf(MotionEvent::class.java), arrayOf(event)) as? Boolean)
+            ?: super.onGenericMotionEvent(event)
+
+    private fun invokeIfPresent(
+        cls: Class<*>?,
+        target: Any?,
+        name: String,
+        paramTypes: Array<Class<*>> = emptyArray(),
+        args: Array<Any?> = emptyArray()
+    ): Any? {
+        if (cls == null || target == null) return null
+        return runCatching {
+            val m: Method = cls.getMethod(name, *paramTypes)
+            m.invoke(target, *args)
+        }.getOrNull()
+    }
+
+    private fun invokeStaticIfPresent(
+        cls: Class<*>,
+        name: String,
+        paramTypes: Array<Class<*>>,
+        args: Array<Any?>
+    ) {
+        runCatching { cls.getMethod(name, *paramTypes).invoke(null, *args) }
+    }
+
+    private fun showStatusOverlay(title: String, subtitle: String) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#0E1117"))
+            setPadding(64, 64, 64, 64)
+            addView(TextView(context).apply {
+                text = title
+                textSize = 22f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#F59E0B"))
+                gravity = Gravity.CENTER
+            })
+            addView(TextView(context).apply {
+                text = subtitle
+                textSize = 14f
+                setTextColor(Color.parseColor("#CBD5E1"))
+                gravity = Gravity.CENTER
+                setPadding(0, 20, 0, 0)
+            })
+        }
+        setContentView(box)
+    }
+
+    private fun showErrorOverlay(title: String, error: Throwable) {
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#0E1117"))
+            setPadding(48, 48, 48, 48)
+        }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(context).apply {
+                text = title
+                textSize = 20f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#F87171"))
+            })
+            addView(TextView(context).apply {
+                text = error.message ?: error.javaClass.simpleName
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                setPadding(0, 16, 0, 16)
+            })
+            addView(TextView(context).apply {
+                text = error.stackTraceToString().take(4000)
+                textSize = 11f
+                typeface = Typeface.MONOSPACE
+                setTextColor(Color.parseColor("#94A3B8"))
+                setPadding(0, 0, 0, 24)
+            })
+            addView(Button(context).apply {
+                text = "Return to DartLoader"
+                setOnClickListener {
+                    startActivity(
+                        Intent(this@GameHostActivity, MainActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    )
+                    finish()
+                }
+            })
+        }
+        scroll.addView(col)
+        setContentView(scroll)
+    }
+}

@@ -1,0 +1,35 @@
+# Build outputs
+/build/
+/native/build/
+/app/build/
+/app/.cxx/
+/.gradle/
+/captures/
+*.o
+*.a
+*.d
+*.so
+*.dmod
+native/dartloader-cli
+native/dartloader-tests
+dartloader-cli
+dartloader-tests
+
+# Local Android / IDE files
+local.properties
+*.iml
+.idea/
+.DS_Store
+*.jks
+*.keystore
+*.apk
+*.aab
+*.ap_
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Temporary / test output
+/tmp/

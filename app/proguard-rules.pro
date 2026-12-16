@@ -1,0 +1,3 @@
+-keep class com.dartloader.launcher.nativebridge.NativeBridge { *; }
+-keep class com.dartloader.launcher.game.** { *; }
+-keep class com.unity3d.player.** { *; }

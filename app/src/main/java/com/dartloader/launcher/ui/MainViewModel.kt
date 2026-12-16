@@ -1,0 +1,238 @@
+package com.dartloader.launcher.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.dartloader.launcher.data.CrashSentinel
+import com.dartloader.launcher.data.GameVariant
+import com.dartloader.launcher.data.InstalledGameInfo
+import com.dartloader.launcher.data.InstalledMod
+import com.dartloader.launcher.data.LauncherSettings
+import com.dartloader.launcher.data.ModRepository
+import com.dartloader.launcher.data.PreferencesStore
+import com.dartloader.launcher.data.RuntimeStatus
+import com.dartloader.launcher.data.TargetArch
+import com.dartloader.launcher.data.TranslationReport
+import com.dartloader.launcher.game.GamePackageLocator
+import com.dartloader.launcher.nativebridge.NativeBridge
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class LauncherUiState(
+    val settings: LauncherSettings = LauncherSettings(),
+    val nativeVersion: String = "0.1.0",
+    val hostAbi: String = "arm64-v8a",
+    val nativeLoaded: Boolean = false,
+    val nativeError: String? = null,
+    val gameInfo: InstalledGameInfo? = null,
+    val mods: List<InstalledMod> = emptyList(),
+    val runtimeStatus: RuntimeStatus = RuntimeStatus(),
+    val sessionLogLines: List<String> = emptyList(),
+    val previousCrashDetected: Boolean = false,
+    val lastCrashReport: String? = null,
+    val selectedModId: String? = null,
+    val inspectArch: TargetArch = TargetArch.ARM64,
+    val isTranslating: Boolean = false,
+    val translationReport: TranslationReport? = null,
+    val isBusy: Boolean = false,
+    val bannerMessage: String? = null,
+    val currentRoute: String = "home"
+) {
+    val enabledModCount: Int get() = mods.count { it.enabled && it.inspection.ok && it.inspection.targetsBtd6 }
+    val selectedMod: InstalledMod? get() = mods.firstOrNull { it.id == selectedModId } ?: mods.firstOrNull()
+    val abiCompatible: Boolean
+        get() = gameInfo == null || gameInfo.availableAbis.isEmpty() || hostAbi in gameInfo.availableAbis
+}
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val prefs = PreferencesStore(application)
+    private val repo = ModRepository(application, prefs)
+    private val sentinel = CrashSentinel(application)
+
+    private val _uiState = MutableStateFlow(LauncherUiState())
+    val uiState: StateFlow<LauncherUiState> = _uiState.asStateFlow()
+
+    init {
+        refreshAll()
+    }
+
+    fun navigateTo(route: String) {
+        _uiState.update { it.copy(currentRoute = route) }
+    }
+
+    fun dismissBanner() {
+        _uiState.update { it.copy(bannerMessage = null) }
+    }
+
+    fun refreshAll() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val loaded = NativeBridge.ensureLoaded()
+            val settings = prefs.load()
+            val hostAbi = NativeBridge.hostAbi()
+            val version = NativeBridge.version()
+            if (loaded) {
+                NativeBridge.nativeConfigure(
+                    repo.modsDir.absolutePath,
+                    repo.cacheDir.absolutePath,
+                    repo.prefsDir.absolutePath,
+                    settings.safeMode,
+                    settings.emitAotElf
+                )
+            }
+            val game = GamePackageLocator.locate(getApplication(), settings.activePackageName, hostAbi)
+            val mods = repo.listMods()
+            val status = NativeBridge.getStatus()
+            val logs = sentinel.readSessionLog()
+            val crashed = sentinel.didPreviousLaunchCrash()
+            val crashText = sentinel.readLastCrash()
+
+            _uiState.update { prev ->
+                val keptSelection = prev.selectedModId?.takeIf { id -> mods.any { it.id == id } }
+                    ?: mods.firstOrNull()?.id
+                prev.copy(
+                    settings = settings,
+                    nativeVersion = version,
+                    hostAbi = hostAbi,
+                    nativeLoaded = loaded,
+                    nativeError = NativeBridge.loadError,
+                    gameInfo = game,
+                    mods = mods,
+                    runtimeStatus = status,
+                    sessionLogLines = logs,
+                    previousCrashDetected = crashed,
+                    lastCrashReport = crashText,
+                    selectedModId = keptSelection,
+                    inspectArch = settings.inspectArch
+                )
+            }
+        }
+    }
+
+    fun importMod(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isBusy = true) }
+            val result = repo.importMod(uri)
+            val msg = result.fold(
+                onSuccess = { "Imported ${it.displayName} (${it.inspection.methodCount} methods)" },
+                onFailure = { "Import failed: ${it.message}" }
+            )
+            _uiState.update { it.copy(isBusy = false, bannerMessage = msg) }
+            refreshAll()
+        }
+    }
+
+    fun toggleMod(mod: InstalledMod, enabled: Boolean) {
+        repo.setEnabled(mod, enabled)
+        refreshAll()
+    }
+
+    fun deleteMod(mod: InstalledMod) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.deleteMod(mod)
+            _uiState.update {
+                it.copy(
+                    bannerMessage = "Removed ${mod.displayName}",
+                    translationReport = if (it.selectedModId == mod.id) null else it.translationReport
+                )
+            }
+            refreshAll()
+        }
+    }
+
+    fun inspectMod(mod: InstalledMod, arch: TargetArch = _uiState.value.inspectArch) {
+        _uiState.update {
+            it.copy(selectedModId = mod.id, inspectArch = arch, currentRoute = "inspector")
+        }
+        runTranslation(mod, arch)
+    }
+
+    fun selectInspectMod(modId: String) {
+        _uiState.update { it.copy(selectedModId = modId, translationReport = null) }
+    }
+
+    fun selectInspectArch(arch: TargetArch) {
+        _uiState.update { it.copy(inspectArch = arch) }
+        val updated = _uiState.value.settings.copy(inspectArch = arch)
+        prefs.save(updated)
+        _uiState.value.selectedMod?.let { runTranslation(it, arch) }
+    }
+
+    fun runTranslation(mod: InstalledMod? = _uiState.value.selectedMod, arch: TargetArch = _uiState.value.inspectArch) {
+        val target = mod ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isTranslating = true) }
+            val report = repo.compileMod(
+                mod = target,
+                arch = arch,
+                emitElf = _uiState.value.settings.emitAotElf,
+                includeDisasm = true
+            )
+            val mods = repo.listMods()
+            _uiState.update {
+                it.copy(
+                    isTranslating = false,
+                    translationReport = report,
+                    mods = mods,
+                    bannerMessage = if (report.ok) {
+                        "Translated ${target.displayName} -> ${arch.abi} (${report.compiledMethods} methods, ${"%.0f".format(report.coveragePercent)}% IL)"
+                    } else {
+                        "Translation error: ${report.error}"
+                    }
+                )
+            }
+        }
+    }
+
+    fun precompileAllEnabled() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isBusy = true) }
+            val hostArch = if (_uiState.value.hostAbi == "armeabi-v7a") TargetArch.ARM32 else TargetArch.ARM64
+            val enabled = _uiState.value.mods.filter { it.enabled && it.inspection.ok }
+            var okCount = 0
+            for (m in enabled) {
+                val r = repo.compileMod(m, hostArch, _uiState.value.settings.emitAotElf, includeDisasm = false)
+                if (r.ok) ++okCount
+            }
+            _uiState.update {
+                it.copy(
+                    isBusy = false,
+                    bannerMessage = "Compiled $okCount/${enabled.size} enabled mod(s) for ${hostArch.abi}"
+                )
+            }
+            refreshAll()
+        }
+    }
+
+    fun updateSettings(transform: (LauncherSettings) -> LauncherSettings) {
+        val next = transform(_uiState.value.settings)
+        prefs.save(next)
+        _uiState.update { it.copy(settings = next, inspectArch = next.inspectArch) }
+        refreshAll()
+    }
+
+    fun setVariant(variant: GameVariant) = updateSettings { it.copy(variant = variant) }
+
+    fun clearCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.clearCache()
+            _uiState.update { it.copy(bannerMessage = "Cleared translated ARM64/ARM32 cache") }
+            refreshAll()
+        }
+    }
+
+    fun clearCrashFlag() {
+        sentinel.clearCrashFlag()
+        refreshAll()
+    }
+
+    fun clearLogs() {
+        NativeBridge.nativeClearLogs()
+        sentinel.resetSessionLog()
+        refreshAll()
+    }
+}
