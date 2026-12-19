@@ -9,6 +9,7 @@ import com.dartloader.launcher.data.GameVariant
 import com.dartloader.launcher.data.InstalledGameInfo
 import com.dartloader.launcher.data.InstalledMod
 import com.dartloader.launcher.data.LauncherSettings
+import com.dartloader.launcher.data.LogcatReader
 import com.dartloader.launcher.data.ModRepository
 import com.dartloader.launcher.data.PreferencesStore
 import com.dartloader.launcher.data.RuntimeStatus
@@ -33,6 +34,9 @@ data class LauncherUiState(
     val mods: List<InstalledMod> = emptyList(),
     val runtimeStatus: RuntimeStatus = RuntimeStatus(),
     val sessionLogLines: List<String> = emptyList(),
+    val logcatLines: List<String> = emptyList(),
+    val logcatError: String? = null,
+    val logcatCapturedAt: Long? = null,
     val previousCrashDetected: Boolean = false,
     val lastCrashReport: String? = null,
     val selectedModId: String? = null,
@@ -90,6 +94,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val logs = sentinel.readSessionLog()
             val crashed = sentinel.didPreviousLaunchCrash()
             val crashText = sentinel.readLastCrash()
+            val logcat = LogcatReader.capture()
 
             _uiState.update { prev ->
                 val keptSelection = prev.selectedModId?.takeIf { id -> mods.any { it.id == id } }
@@ -104,6 +109,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     mods = mods,
                     runtimeStatus = status,
                     sessionLogLines = logs,
+                    logcatLines = logcat.lines,
+                    logcatError = logcat.error,
+                    logcatCapturedAt = System.currentTimeMillis(),
                     previousCrashDetected = crashed,
                     lastCrashReport = crashText,
                     selectedModId = keptSelection,

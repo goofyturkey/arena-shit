@@ -8,6 +8,7 @@
 +-----------------------------------------------------------------------+
 | DartLoader Android App (com.dartloader.launcher, Kotlin + Compose M3) |
 |  - MainActivity: Launch, Mods, ARM Inspector, Logs, Settings          |
+|    - Separate app/native log and Android Logcat tabs; copyable logs   |
 |  - GameHostActivity (android:process=":game"):                        |
 |      1. Locates unmodified BTD6 (Play Store / Netflix / custom pkg)   |
 |      2. Stages matching ABI .so libs (libmain, libunity, libil2cpp)   |
