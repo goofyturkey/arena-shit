@@ -6,4 +6,6 @@
         let that host-only omission abort Unity startup.
     -->
     <bool name="com.google.firebase.crashlytics.RequireBuildId">false</bool>
+    <!-- Older Crashlytics SDKs consult this legacy key instead of the namespaced key. -->
+    <bool name="com.crashlytics.RequireBuildId">false</bool>
 </resources>

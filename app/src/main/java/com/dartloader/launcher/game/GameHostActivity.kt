@@ -49,6 +49,9 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
     companion object {
         private const val TAG = "DartLoader/GameHost"
         private const val UNITY_NATIVE_LOADER_CLASS = "com.unity3d.player.NativeLoader"
+        private const val CRASHLYTICS_REQUIRE_BUILD_ID =
+            "com.google.firebase.crashlytics.RequireBuildId"
+        private const val LEGACY_CRASHLYTICS_REQUIRE_BUILD_ID = "com.crashlytics.RequireBuildId"
         const val EXTRA_SAFE_MODE = "extra_safe_mode"
         const val EXTRA_PACKAGE_NAME = "extra_package_name"
 
@@ -342,6 +345,11 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
                 "Firebase Application UID ${hostApplication.applicationInfo.uid} does not match " +
                     "the current process UID ${android.os.Process.myUid()}"
             }
+            sentinel.appendSessionLog(
+                "INFO",
+                "Firebase",
+                describeCrashlyticsBuildIdPolicy(hostApplication)
+            )
             val firebaseApp = initializeApp.invoke(null, hostApplication, options)
                 ?: error("FirebaseApp.initializeApp(Context, FirebaseOptions) returned null")
 
@@ -393,6 +401,44 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
                 cause
             )
         }
+    }
+
+    /**
+     * Report the exact resource values Crashlytics consults before Firebase eagerly builds its
+     * registrar. The resource lookup is package-sensitive, so include that package and both the
+     * current and legacy keys to distinguish a missing/packaged resource from a stale APK.
+     */
+    private fun describeCrashlyticsBuildIdPolicy(context: Application): String {
+        val resources = context.resources
+        val iconId = context.applicationInfo.icon
+        val resourcePackage = if (iconId > 0) {
+            runCatching { resources.getResourcePackageName(iconId) }
+                .getOrNull()
+                ?.takeIf { it != "android" }
+        } else {
+            null
+        } ?: context.packageName
+
+        fun inspect(key: String): Pair<Boolean?, String> {
+            val boolId = resources.getIdentifier(key, "bool", resourcePackage)
+            val stringId = resources.getIdentifier(key, "string", resourcePackage)
+            val boolValue = if (boolId > 0) resources.getBoolean(boolId) else null
+            val stringValue = if (stringId > 0) {
+                java.lang.Boolean.parseBoolean(resources.getString(stringId))
+            } else {
+                null
+            }
+            val value = boolValue ?: stringValue
+            return value to "boolId=$boolId${boolValue?.let { "($it)" } ?: ""}, " +
+                "stringId=$stringId${stringValue?.let { "($it)" } ?: ""}"
+        }
+
+        val legacy = inspect(LEGACY_CRASHLYTICS_REQUIRE_BUILD_ID)
+        val current = inspect(CRASHLYTICS_REQUIRE_BUILD_ID)
+        val effectiveValue = current.first ?: legacy.first ?: true
+        return "Crashlytics RequireBuildId policy: package=${context.packageName}, " +
+            "resourcePackage=$resourcePackage, current{${current.second}}, " +
+            "legacy{${legacy.second}}, effective=$effectiveValue"
     }
 
     private fun readInstanceField(instance: Any, name: String): Any? {
