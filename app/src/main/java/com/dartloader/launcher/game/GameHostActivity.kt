@@ -189,9 +189,11 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
             try {
                 attachUnityPlayer(env)
             } catch (t: Throwable) {
-                Log.e(TAG, "UnityPlayer host failed", t)
-                sentinel.recordCrash("UnityPlayer initialization failed: ${t.message}", t)
-                showErrorOverlay("Failed to start UnityPlayer", t)
+                val cause = unwrapInvocationTarget(t)
+                Log.e(TAG, "UnityPlayer host failed", cause)
+                val summary = cause.message ?: cause.javaClass.simpleName
+                sentinel.recordCrash("UnityPlayer initialization failed: $summary", cause)
+                showErrorOverlay("Failed to start UnityPlayer", cause)
             }
         }
     }
@@ -263,16 +265,20 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
 
     private fun instantiateUnityPlayer(cls: Class<*>, activity: Activity): Any {
         val wrapped = GameContextWrapper(activity, gameEnv!!)
-        // Prefer (Activity) or (Context) constructor
+        // Unity's Activity constructor needs the real host Activity. Context-only constructors
+        // get a package-aware wrapper so resource lookups resolve against the BTD6 APK.
         runCatching { return cls.getConstructor(Activity::class.java).newInstance(activity) }
-        runCatching { return cls.getConstructor(Context::class.java).newInstance(activity) }
         runCatching { return cls.getConstructor(Context::class.java).newInstance(wrapped) }
-        // Try 2-arg (Context, IUnityPlayerLifecycleEvents) with null callback
-        val twoArg = cls.constructors.firstOrNull {
-            it.parameterTypes.size == 2 && Context::class.java.isAssignableFrom(it.parameterTypes[0])
+
+        // Unity 6 commonly uses (Context, IUnityPlayerLifecycleEvents). Select a context
+        // argument compatible with the constructor and preserve BTD6's package/resource view.
+        val twoArg = cls.constructors.firstOrNull { constructor ->
+            constructor.parameterTypes.size == 2 &&
+                (constructor.parameterTypes[0].isInstance(wrapped) || constructor.parameterTypes[0].isInstance(activity))
         }
         if (twoArg != null) {
-            return twoArg.newInstance(activity, null)
+            val contextArg = if (twoArg.parameterTypes[0].isInstance(wrapped)) wrapped else activity
+            return twoArg.newInstance(contextArg, null)
         }
         error("No compatible constructor found on ${cls.name}")
     }
@@ -338,8 +344,11 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
             )
     }
 
-    // Override Context lookups once the unmodified BTD6 APK environment is mounted
+    // Present BTD6's package identity/resources to Unity while retaining DartLoader's sandbox.
     override fun getClassLoader(): ClassLoader = gameEnv?.gameClassLoader ?: super.getClassLoader()
+    override fun getPackageName(): String = gameEnv?.game?.packageName ?: super.getPackageName()
+    override fun getPackageCodePath(): String = gameEnv?.game?.baseApkPath ?: super.getPackageCodePath()
+    override fun getPackageResourcePath(): String = gameEnv?.game?.baseApkPath ?: super.getPackageResourcePath()
     override fun getAssets(): AssetManager = gameEnv?.gameAssets ?: super.getAssets()
     override fun getResources(): Resources = gameEnv?.gameResources ?: super.getResources()
     override fun getApplicationInfo(): ApplicationInfo = gameEnv?.gameAppInfo ?: super.getApplicationInfo()
@@ -421,6 +430,14 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
     override fun onGenericMotionEvent(event: MotionEvent): Boolean =
         (invokeIfPresent(unityClass, unityPlayer, "onGenericMotionEvent", arrayOf(MotionEvent::class.java), arrayOf(event)) as? Boolean)
             ?: super.onGenericMotionEvent(event)
+
+    private fun unwrapInvocationTarget(error: Throwable): Throwable {
+        var cause = error
+        while (cause is InvocationTargetException && cause.targetException != null) {
+            cause = cause.targetException
+        }
+        return cause
+    }
 
     private fun invokeIfPresent(
         cls: Class<*>?,

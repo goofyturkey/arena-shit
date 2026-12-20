@@ -4,8 +4,10 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.content.res.AssetManager
 import android.content.res.Resources
+import android.os.Build
 import com.dartloader.launcher.data.InstalledGameInfo
 import dalvik.system.PathClassLoader
 import java.io.File
@@ -62,14 +64,33 @@ object GameEnvironmentBuilder {
             assets = am
         }
 
-        val appInfo = ApplicationInfo(hostContext.applicationInfo).apply {
+        val packageManager = hostContext.packageManager
+        val originalGameAppInfo = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getApplicationInfo(
+                    game.packageName,
+                    PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getApplicationInfo(game.packageName, PackageManager.GET_META_DATA)
+            }
+        } catch (e: PackageManager.NameNotFoundException) {
+            throw IllegalStateException("Could not read ApplicationInfo for ${game.packageName}", e)
+        }
+
+        val hostAppInfo = hostContext.applicationInfo
+        val appInfo = ApplicationInfo(originalGameAppInfo).apply {
+            packageName = game.packageName
             sourceDir = game.baseApkPath
             publicSourceDir = game.baseApkPath
             splitSourceDirs = game.splitApkPaths.toTypedArray().ifEmpty { null }
             splitPublicSourceDirs = game.splitApkPaths.toTypedArray().ifEmpty { null }
             nativeLibraryDir = libs.directory.absolutePath
-            // Keep dataDir pointing to DartLoader's writable sandbox so saves/mods work unrooted
-            dataDir = hostContext.applicationInfo.dataDir
+            // Keep all writable app data paths inside DartLoader's own sandbox.
+            dataDir = hostAppInfo.dataDir
+            deviceProtectedDataDir = hostAppInfo.deviceProtectedDataDir
+            credentialProtectedDataDir = hostAppInfo.credentialProtectedDataDir
         }
 
         return GameEnvironment(
@@ -88,6 +109,7 @@ class GameContextWrapper(
     private val env: GameEnvironment
 ) : ContextWrapper(base) {
     override fun getClassLoader(): ClassLoader = env.gameClassLoader
+    override fun getPackageName(): String = env.game.packageName
     override fun getAssets(): AssetManager = env.gameAssets
     override fun getResources(): Resources = env.gameResources
     override fun getApplicationInfo(): ApplicationInfo = env.gameAppInfo
