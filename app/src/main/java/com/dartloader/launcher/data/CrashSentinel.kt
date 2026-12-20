@@ -7,8 +7,8 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Tracks whether the dedicated `:game` host process terminated unexpectedly before
- * signaling startup readiness (Geode-style automatic Safe Mode prompt on repeat launch).
+ * Tracks whether the dedicated `:game` host process terminated unexpectedly during startup or
+ * gameplay (Geode-style automatic Safe Mode prompt after an unclean return to the launcher).
  */
 class CrashSentinel(private val context: Context) {
     private val sentinelFile: File get() = File(context.filesDir, "logs/launch_in_progress.flag")
@@ -21,7 +21,11 @@ class CrashSentinel(private val context: Context) {
     }
 
     fun markGameReady() {
-        if (sentinelFile.exists()) sentinelFile.delete()
+        // Keep the marker through gameplay; only onDestroy after a clean exit clears it. This lets
+        // the launcher detect native Unity aborts that happen after the Java host looked healthy.
+        if (sentinelFile.exists()) {
+            runCatching { sentinelFile.writeText("ready:${System.currentTimeMillis()}") }
+        }
     }
 
     fun markCleanExit() {

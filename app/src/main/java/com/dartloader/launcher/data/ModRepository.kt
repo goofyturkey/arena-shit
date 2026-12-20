@@ -2,6 +2,8 @@ package com.dartloader.launcher.data
 
 import android.content.Context
 import android.net.Uri
+import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.OpenableColumns
 import com.dartloader.launcher.nativebridge.NativeBridge
 import java.io.File
@@ -11,12 +13,99 @@ class ModRepository(
     private val context: Context,
     private val prefs: PreferencesStore
 ) {
-    val modsDir: File get() = File(context.filesDir, "mods").apply { mkdirs() }
-    val cacheDir: File get() = File(context.filesDir, "cache").apply { mkdirs() }
-    val prefsDir: File get() = File(context.filesDir, "prefs").apply { mkdirs() }
+    private var activePackageName = prefs.load().activePackageName.ifBlank { "unknown-game" }
+    private var activeVersionName = resolvePackageVersion(activePackageName)
+    private val preparedLayouts = mutableSetOf<String>()
+    private val activeModScope: String get() = "$activePackageName.$activeVersionName"
+
+    /** Select the installed game's package/version so every file stays in its own folder. */
+    @Synchronized
+    fun selectGame(game: InstalledGameInfo?, requestedPackageName: String = prefs.load().activePackageName) {
+        activePackageName = game?.packageName?.takeIf { it.isNotBlank() }
+            ?: requestedPackageName.ifBlank { "unknown-game" }
+        activeVersionName = game?.versionName?.takeIf { it.isNotBlank() }
+            ?: resolvePackageVersion(activePackageName)
+    }
+
+    val modsDir: File get() = currentStorageLocation().modsDirectory
+    val cacheDir: File get() = currentStorageLocation().translatedDirectory
+    val prefsDir: File get() = currentStorageLocation().preferencesDirectory
+
+    fun storageLocation(): ModStorageLocation = currentStorageLocation()
+
+    @Synchronized
+    private fun currentStorageLocation(): ModStorageLocation {
+        var location = ModStorage.location(context, activePackageName, activeVersionName)
+        try {
+            prepareStorageLocation(location)
+        } catch (sharedStorageError: Exception) {
+            if (!location.usingSharedStorage) throw sharedStorageError
+            location = ModStorage.privateLocation(context, activePackageName, activeVersionName)
+            prepareStorageLocation(location)
+        }
+        return location
+    }
+
+    private fun prepareStorageLocation(location: ModStorageLocation) {
+        val key = location.gameDirectory.absolutePath
+        if (key in preparedLayouts) return
+        listOf(
+            location.modsDirectory,
+            location.translatedDirectory,
+            location.preferencesDirectory
+        ).forEach { directory ->
+            check((directory.isDirectory || directory.mkdirs()) && directory.canWrite()) {
+                "Could not create writable mod storage directory: ${directory.absolutePath}"
+            }
+        }
+        migrateLegacyFiles(File(context.filesDir, "mods"), location.modsDirectory)
+        migrateLegacyFiles(File(context.filesDir, "cache"), location.translatedDirectory)
+        migrateLegacyFiles(File(context.filesDir, "prefs"), location.preferencesDirectory)
+        if (location.usingSharedStorage) {
+            // Preserve mods imported while the shared-storage permission was unavailable.
+            // Preferences intentionally remain private and are never copied into public storage.
+            val privateLocation = ModStorage.privateLocation(
+                context,
+                activePackageName,
+                activeVersionName
+            )
+            migrateLegacyFiles(privateLocation.modsDirectory, location.modsDirectory)
+            migrateLegacyFiles(privateLocation.translatedDirectory, location.translatedDirectory)
+        }
+        preparedLayouts.add(key)
+    }
+
+    private fun migrateLegacyFiles(source: File, destination: File) {
+        if (!source.isDirectory || source.canonicalFile == destination.canonicalFile) return
+        source.walkTopDown().filter { it.isFile }.forEach { oldFile ->
+            val newFile = File(destination, oldFile.relativeTo(source).path)
+            if (!newFile.exists()) {
+                runCatching {
+                    newFile.parentFile?.mkdirs()
+                    oldFile.copyTo(newFile, overwrite = false)
+                }
+            }
+        }
+    }
+
+    private fun resolvePackageVersion(packageName: String): String {
+        if (packageName.isBlank() || packageName == "unknown-game") return "unknown-version"
+        val packageInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(packageName, 0)
+            }
+        }.getOrNull()
+        return packageInfo?.versionName?.takeIf { it.isNotBlank() } ?: "unknown-version"
+    }
 
     fun listMods(): List<InstalledMod> {
-        val disabled = prefs.disabledModIds()
+        val disabled = prefs.disabledModIds(activeModScope)
         val files = modsDir.listFiles { f -> f.isFile && f.name.endsWith(".dll", ignoreCase = true) }
             ?.sortedBy { it.name.lowercase() }
             ?: emptyList()
@@ -64,7 +153,7 @@ class ModRepository(
     }
 
     fun setEnabled(mod: InstalledMod, enabled: Boolean) {
-        prefs.setModEnabled(mod.id, enabled)
+        prefs.setModEnabled(mod.id, enabled, activeModScope)
     }
 
     fun deleteMod(mod: InstalledMod): Boolean {
@@ -86,7 +175,7 @@ class ModRepository(
     }
 
     fun enabledModPaths(): List<String> {
-        val disabled = prefs.disabledModIds()
+        val disabled = prefs.disabledModIds(activeModScope)
         return modsDir.listFiles { f -> f.isFile && f.name.endsWith(".dll", ignoreCase = true) }
             ?.filter { it.name !in disabled }
             ?.map { it.absolutePath }

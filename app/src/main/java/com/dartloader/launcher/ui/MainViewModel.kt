@@ -39,6 +39,9 @@ data class LauncherUiState(
     val logcatCapturedAt: Long? = null,
     val previousCrashDetected: Boolean = false,
     val lastCrashReport: String? = null,
+    val sharedModStorageAccess: Boolean = false,
+    val modStoragePath: String = "",
+    val publicModStoragePath: String = "",
     val selectedModId: String? = null,
     val inspectArch: TargetArch = TargetArch.ARM64,
     val isTranslating: Boolean = false,
@@ -79,16 +82,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val settings = prefs.load()
             val hostAbi = NativeBridge.hostAbi()
             val version = NativeBridge.version()
+            val game = GamePackageLocator.locate(getApplication(), settings.activePackageName, hostAbi)
+            repo.selectGame(game, settings.activePackageName)
+            val storageLocation = repo.storageLocation()
             if (loaded) {
                 NativeBridge.nativeConfigure(
-                    repo.modsDir.absolutePath,
-                    repo.cacheDir.absolutePath,
-                    repo.prefsDir.absolutePath,
+                    storageLocation.modsDirectory.absolutePath,
+                    storageLocation.translatedDirectory.absolutePath,
+                    storageLocation.preferencesDirectory.absolutePath,
                     settings.safeMode,
                     settings.emitAotElf
                 )
             }
-            val game = GamePackageLocator.locate(getApplication(), settings.activePackageName, hostAbi)
             val mods = repo.listMods()
             val status = NativeBridge.getStatus()
             val logs = sentinel.readSessionLog()
@@ -114,6 +119,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     logcatCapturedAt = System.currentTimeMillis(),
                     previousCrashDetected = crashed,
                     lastCrashReport = crashText,
+                    sharedModStorageAccess = storageLocation.usingSharedStorage,
+                    modStoragePath = storageLocation.gameDirectory.absolutePath,
+                    publicModStoragePath = storageLocation.publicGameDirectory.absolutePath,
                     selectedModId = keptSelection,
                     inspectArch = settings.inspectArch
                 )

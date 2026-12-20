@@ -35,7 +35,8 @@ fun SettingsScreen(
     state: LauncherUiState,
     onSelectVariant: (GameVariant) -> Unit,
     onUpdateSettings: ((LauncherSettings) -> LauncherSettings) -> Unit,
-    onClearCache: () -> Unit
+    onClearCache: () -> Unit,
+    onRequestModStorageAccess: () -> Unit
 ) {
     val s = state.settings
     var customPkg by remember(s.customPackageName) { mutableStateOf(s.customPackageName) }
@@ -106,6 +107,29 @@ fun SettingsScreen(
                     checked = s.precompileOnLaunch,
                     onCheckedChange = { v -> onUpdateSettings { it.copy(precompileOnLaunch = v) } }
                 )
+            }
+        }
+
+        item {
+            DartCard {
+                Text("Mod Storage", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (state.sharedModStorageAccess) {
+                        "Shared folder beside Downloads: ${state.modStoragePath}"
+                    } else {
+                        "Private fallback: ${state.modStoragePath}\nGrant access to use ${state.publicModStoragePath} beside Downloads."
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                if (!state.sharedModStorageAccess) {
+                    OutlinedButton(
+                        onClick = onRequestModStorageAccess,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Grant shared storage access")
+                    }
+                }
             }
         }
 

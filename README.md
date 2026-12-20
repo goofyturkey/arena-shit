@@ -121,6 +121,17 @@ gradle assembleDebug
 
 *(Note: `gradle/wrapper/gradle-wrapper.jar` is intentionally omitted from git; Android Studio and `gradle/actions/setup-gradle` supply Gradle 8.11.1 using `gradle/wrapper/gradle-wrapper.properties`.)*
 
+### Mod storage
+
+Original `.dll` files and translated outputs are stored outside `Downloads`, in a folder beside it. Each installed BTD6 package and dotted `versionName` gets its own directory, for example:
+
+```text
+/storage/emulated/0/DartLoader/com.ninjakiwi.bloonstd6/58.2/Mods/
+/storage/emulated/0/DartLoader/com.ninjakiwi.bloonstd6/58.2/Translated/
+```
+
+Game-specific preferences remain private to the app. On Android 11 and newer, grant DartLoader **All files access** from the Mods or Settings screen to use the shared folder. Until permission is granted, the launcher uses a private fallback and displays its current and shared paths. Existing internal mod files are copied into the selected game-version folder on first access.
+
 ### Deep Links
 
 - `dartloader://main/launch` — Launch Bloons TD 6 directly

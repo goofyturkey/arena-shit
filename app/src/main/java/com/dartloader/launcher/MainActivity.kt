@@ -1,12 +1,19 @@
 package com.dartloader.launcher
 
+import android.Manifest
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
+import com.dartloader.launcher.data.CrashSentinel
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import com.dartloader.launcher.ui.LauncherNavHost
@@ -16,6 +23,13 @@ import com.dartloader.launcher.ui.theme.ObsidianBg
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
+    private val crashSentinel by lazy { CrashSentinel(applicationContext) }
+    private val allFilesAccessLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { viewModel.refreshAll() }
+    private val legacyStoragePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { viewModel.refreshAll() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -27,7 +41,8 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize(), color = ObsidianBg) {
                     LauncherNavHost(
                         viewModel = viewModel,
-                        onLaunchGame = { safeMode -> launchGame(safeMode) }
+                        onLaunchGame = { safeMode -> launchGame(safeMode) },
+                        onRequestModStorageAccess = ::requestModStorageAccess
                     )
                 }
             }
@@ -36,6 +51,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        val message = "MainActivity became visible; route=${viewModel.uiState.value.currentRoute}"
+        Log.i("DartLoader/Launcher", message)
+        crashSentinel.appendSessionLog("INFO", "LauncherLifecycle", message)
         viewModel.refreshAll()
     }
 
@@ -61,6 +79,28 @@ class MainActivity : ComponentActivity() {
             "inspector", "compiler" -> viewModel.navigateTo("inspector")
             "logs", "crashes" -> viewModel.navigateTo("logs")
             "settings" -> viewModel.navigateTo("settings")
+        }
+    }
+
+    private fun requestModStorageAccess() {
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
+                val appSettings = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                runCatching { allFilesAccessLauncher.launch(appSettings) }
+                    .onFailure {
+                        runCatching {
+                            allFilesAccessLauncher.launch(
+                                Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                            )
+                        }.onFailure { viewModel.refreshAll() }
+                    }
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ->
+                legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            else -> viewModel.refreshAll()
         }
     }
 

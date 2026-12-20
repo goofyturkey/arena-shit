@@ -33,12 +33,27 @@ class PreferencesStore(context: Context) {
             .apply()
     }
 
-    fun disabledModIds(): Set<String> =
-        prefs.getStringSet("disabled_mods", emptySet())?.toSet() ?: emptySet()
+    fun disabledModIds(scope: String? = null): Set<String> {
+        val key = disabledModsKey(scope)
+        if (scope.isNullOrBlank()) {
+            return prefs.getStringSet(key, emptySet())?.toSet() ?: emptySet()
+        }
+        if (prefs.contains(key)) return prefs.getStringSet(key, emptySet())?.toSet() ?: emptySet()
 
-    fun setModEnabled(id: String, enabled: Boolean) {
-        val next = disabledModIds().toMutableSet()
-        if (enabled) next.remove(id) else next.add(id)
-        prefs.edit().putStringSet("disabled_mods", next).apply()
+        // Seed each game's first version-specific set from the pre-folder global preference.
+        val legacy = prefs.getStringSet("disabled_mods", emptySet())?.toSet() ?: emptySet()
+        prefs.edit().putStringSet(key, legacy).apply()
+        return legacy
     }
+
+    fun setModEnabled(id: String, enabled: Boolean, scope: String? = null) {
+        val key = disabledModsKey(scope)
+        val next = disabledModIds(scope).toMutableSet()
+        if (enabled) next.remove(id) else next.add(id)
+        prefs.edit().putStringSet(key, next).apply()
+    }
+
+    private fun disabledModsKey(scope: String?): String =
+        if (scope.isNullOrBlank()) "disabled_mods"
+        else "disabled_mods.${scope.replace(Regex("[^A-Za-z0-9._-]"), "_")}"
 }

@@ -89,10 +89,10 @@ fun HomeScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.Warning, contentDescription = null, tint = CoralErr)
-                        Text("Previous game launch crashed", style = MaterialTheme.typography.titleMedium, color = CoralErr)
+                        Text("Game session ended unexpectedly", style = MaterialTheme.typography.titleMedium, color = CoralErr)
                     }
                     Text(
-                        "Try launching in Safe Mode (0 mods) or inspect the crash log to isolate a misbehaving mod.",
+                        "Unity did not report a clean exit. Check Android Logcat for a native crash, or try Safe Mode (0 mods).",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

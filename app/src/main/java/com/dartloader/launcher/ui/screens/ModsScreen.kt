@@ -56,7 +56,8 @@ fun ModsScreen(
     onToggle: (InstalledMod, Boolean) -> Unit,
     onInspect: (InstalledMod) -> Unit,
     onDelete: (InstalledMod) -> Unit,
-    onPrecompileAll: () -> Unit
+    onPrecompileAll: () -> Unit,
+    onRequestStorageAccess: () -> Unit
 ) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onImport(uri)
@@ -85,6 +86,35 @@ fun ModsScreen(
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Import .dll")
+                }
+            }
+        }
+
+        item {
+            DartCard {
+                Text(
+                    if (state.sharedModStorageAccess) "Shared mod folders (beside Downloads)"
+                    else "Private mod storage (temporary fallback)",
+                    style = MaterialTheme.typography.titleSmall
+                )
+                Text(
+                    "Original .dll: ${state.modStoragePath}/Mods\n" +
+                        "Translated .dmod/.so: ${state.modStoragePath}/Translated",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (!state.sharedModStorageAccess) {
+                    Text(
+                        "Grant storage access to use ${state.publicModStoragePath} in shared storage.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    OutlinedButton(
+                        onClick = onRequestStorageAccess,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Grant shared storage access")
+                    }
                 }
             }
         }

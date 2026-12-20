@@ -149,12 +149,22 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         }
         extractedIl2CppPath = libIl2Cpp.absolutePath
 
-        // Configure DartLoader native runtime and translate enabled mods before game startup
+        // Keep source DLLs, translated outputs, and mod preferences under this exact BTD6 version.
         val repo = ModRepository(this, prefs)
+        repo.selectGame(game, pkgName)
+        val modStorage = repo.storageLocation()
+        sentinel.appendSessionLog(
+            "INFO",
+            "Storage",
+            "Game mod folders: package=${game.packageName}, version=${game.versionName}, " +
+                "shared=${modStorage.usingSharedStorage}, root=${modStorage.gameDirectory.absolutePath}"
+        )
+
+        // Configure DartLoader native runtime and translate enabled mods before game startup
         NativeBridge.nativeConfigure(
-            repo.modsDir.absolutePath,
-            repo.cacheDir.absolutePath,
-            repo.prefsDir.absolutePath,
+            modStorage.modsDirectory.absolutePath,
+            modStorage.translatedDirectory.absolutePath,
+            modStorage.preferencesDirectory.absolutePath,
             safeMode,
             emitAotElf
         )
@@ -531,8 +541,16 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         invokeIfPresent(unityClass, unityPlayer, "newIntent", arrayOf(Intent::class.java), arrayOf(intent))
     }
 
+    private fun logLifecycleEvent(event: String) {
+        val message = "$event: finishing=$isFinishing, " +
+            "changingConfigurations=$isChangingConfigurations, unityHosted=${unityPlayer != null}"
+        Log.i(TAG, message)
+        sentinel.appendSessionLog("INFO", "Lifecycle", message)
+    }
+
     override fun onResume() {
         super.onResume()
+        logLifecycleEvent("onResume")
         if (gameEnv != null) NativeThreadUnityPlayerBridge.setCurrentActivity(this)
         invokeIfPresent(unityClass, unityPlayer, "resume")
         invokeIfPresent(unityClass, unityPlayer, "onResume")
@@ -540,20 +558,35 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
     }
 
     override fun onPause() {
+        logLifecycleEvent("onPause")
         stopFrameLoop()
         invokeIfPresent(unityClass, unityPlayer, "pause")
         invokeIfPresent(unityClass, unityPlayer, "onPause")
         super.onPause()
     }
 
+    override fun onStop() {
+        logLifecycleEvent("onStop")
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        logLifecycleEvent("onDestroy")
         stopFrameLoop()
         if (runtimeBooted) {
             NativeBridge.nativeDispatchQuit()
         }
-        sentinel.markCleanExit()
         invokeIfPresent(unityClass, unityPlayer, "destroy")
         invokeIfPresent(unityClass, unityPlayer, "quit")
+        if (isFinishing && !isChangingConfigurations) {
+            sentinel.markCleanExit()
+        } else {
+            sentinel.appendSessionLog(
+                "WARN",
+                "Lifecycle",
+                "Leaving unclean-exit marker: Activity was destroyed without a normal finish"
+            )
+        }
         if (gameEnv != null) NativeThreadUnityPlayerBridge.setCurrentActivity(null)
         super.onDestroy()
     }
@@ -577,6 +610,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        logLifecycleEvent("onWindowFocusChanged(hasFocus=$hasFocus)")
         if (hasFocus) applyImmersiveMode()
         invokeIfPresent(unityClass, unityPlayer, "windowFocusChanged", arrayOf(Boolean::class.javaPrimitiveType!!), arrayOf(hasFocus))
     }

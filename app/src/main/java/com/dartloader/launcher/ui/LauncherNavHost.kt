@@ -47,7 +47,8 @@ private val NAV_TABS = listOf(
 @Composable
 fun LauncherNavHost(
     viewModel: MainViewModel,
-    onLaunchGame: (safeMode: Boolean) -> Unit
+    onLaunchGame: (safeMode: Boolean) -> Unit,
+    onRequestModStorageAccess: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -100,7 +101,8 @@ fun LauncherNavHost(
                     onToggle = viewModel::toggleMod,
                     onInspect = { viewModel.inspectMod(it) },
                     onDelete = viewModel::deleteMod,
-                    onPrecompileAll = viewModel::precompileAllEnabled
+                    onPrecompileAll = viewModel::precompileAllEnabled,
+                    onRequestStorageAccess = onRequestModStorageAccess
                 )
                 "inspector" -> InspectorScreen(
                     state = state,
@@ -118,7 +120,8 @@ fun LauncherNavHost(
                     state = state,
                     onSelectVariant = viewModel::setVariant,
                     onUpdateSettings = viewModel::updateSettings,
-                    onClearCache = viewModel::clearCache
+                    onClearCache = viewModel::clearCache,
+                    onRequestModStorageAccess = onRequestModStorageAccess
                 )
             }
         }
