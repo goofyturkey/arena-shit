@@ -9,7 +9,7 @@ import java.io.File
 
 /**
  * On shared storage, keep DartLoader beside Android's Download(s) directory:
- * /storage/emulated/0/DartLoader/<package>.<version>/.
+ * /storage/emulated/0/DartLoader/<package>/.
  *
  * Android 11+ requires the user to grant the special all-files permission before the launcher
  * can manage arbitrary .dll/.dmod files there. Until then, the same layout is kept privately so
@@ -40,29 +40,19 @@ object ModStorage {
         }
     }
 
-    fun location(context: Context, packageName: String, versionName: String): ModStorageLocation =
-        createLocation(
-            context,
-            packageName,
-            versionName,
-            hasSharedStorageAccess(context)
-        )
+    fun location(context: Context, packageName: String): ModStorageLocation =
+        createLocation(context, packageName, hasSharedStorageAccess(context))
 
-    fun privateLocation(context: Context, packageName: String, versionName: String): ModStorageLocation =
-        createLocation(context, packageName, versionName, usingSharedStorage = false)
+    fun privateLocation(context: Context, packageName: String): ModStorageLocation =
+        createLocation(context, packageName, usingSharedStorage = false)
 
     private fun createLocation(
         context: Context,
         packageName: String,
-        versionName: String,
         usingSharedStorage: Boolean
     ): ModStorageLocation {
-        val publicGameDirectory = gameDirectory(
-            Environment.getExternalStorageDirectory(),
-            packageName,
-            versionName
-        )
-        val privateGameDirectory = gameDirectory(context.filesDir, packageName, versionName)
+        val publicGameDirectory = gameDirectory(Environment.getExternalStorageDirectory(), packageName)
+        val privateGameDirectory = gameDirectory(context.filesDir, packageName)
         val activeGameDirectory = if (usingSharedStorage) publicGameDirectory else privateGameDirectory
         return ModStorageLocation(
             gameDirectory = activeGameDirectory,
@@ -74,13 +64,19 @@ object ModStorage {
         )
     }
 
-    private fun gameDirectory(parent: File, packageName: String, versionName: String): File {
+    private fun gameDirectory(parent: File, packageName: String): File {
+        val safePackage = safeSegment(packageName, "unknown-game")
+        return File(File(parent, ROOT_DIRECTORY), safePackage)
+    }
+
+    /** Earlier builds used a single combined package-version directory. */
+    fun previousCombinedGameDirectory(parent: File, packageName: String, versionName: String): File {
         val safePackage = safeSegment(packageName, "unknown-game")
         val safeVersion = safeSegment(versionName, "unknown-version")
         return File(File(parent, ROOT_DIRECTORY), "$safePackage.$safeVersion")
     }
 
-    /** Previous development builds stored package and version as separate directory segments. */
+    /** The first versioned layout stored package and version as separate directory segments. */
     fun previousGameDirectory(parent: File, packageName: String, versionName: String): File {
         val safePackage = safeSegment(packageName, "unknown-game")
         val safeVersion = safeSegment(versionName, "unknown-version")

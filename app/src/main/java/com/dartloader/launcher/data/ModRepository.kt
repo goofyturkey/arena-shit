@@ -19,7 +19,7 @@ class ModRepository(
     private val preparedLayouts = mutableSetOf<String>()
     private val activeModScope: String get() = "$activePackageName.$activeVersionName"
 
-    /** Select the installed game's package/version so every file stays in its own folder. */
+    /** Select the installed game's package/version; preferences remain scoped by game version. */
     @Synchronized
     fun selectGame(game: InstalledGameInfo?, requestedPackageName: String = prefs.load().activePackageName) {
         activePackageName = game?.packageName?.takeIf { it.isNotBlank() }
@@ -36,12 +36,12 @@ class ModRepository(
 
     @Synchronized
     private fun currentStorageLocation(): ModStorageLocation {
-        var location = ModStorage.location(context, activePackageName, activeVersionName)
+        var location = ModStorage.location(context, activePackageName)
         try {
             prepareStorageLocation(location)
         } catch (sharedStorageError: Exception) {
             if (!location.usingSharedStorage) throw sharedStorageError
-            location = ModStorage.privateLocation(context, activePackageName, activeVersionName)
+            location = ModStorage.privateLocation(context, activePackageName)
             prepareStorageLocation(location)
         }
         return location
@@ -63,15 +63,14 @@ class ModRepository(
         migrateLegacyFiles(File(context.filesDir, "cache"), location.translatedDirectory)
         migrateLegacyFiles(File(context.filesDir, "prefs"), location.preferencesDirectory)
 
-        // Carry forward files created by earlier builds that used <package>/<version> folders.
+        // Carry forward files created by earlier builds that used package/version folders.
         val previousLocations = buildList {
             if (location.usingSharedStorage) {
-                add(ModStorage.previousGameDirectory(
-                    Environment.getExternalStorageDirectory(),
-                    activePackageName,
-                    activeVersionName
-                ))
+                val sharedRoot = Environment.getExternalStorageDirectory()
+                add(ModStorage.previousCombinedGameDirectory(sharedRoot, activePackageName, activeVersionName))
+                add(ModStorage.previousGameDirectory(sharedRoot, activePackageName, activeVersionName))
             }
+            add(ModStorage.previousCombinedGameDirectory(context.filesDir, activePackageName, activeVersionName))
             add(ModStorage.previousGameDirectory(context.filesDir, activePackageName, activeVersionName))
         }.distinctBy { it.absolutePath }
         previousLocations.forEach { previousGameDirectory ->
@@ -83,11 +82,7 @@ class ModRepository(
         if (location.usingSharedStorage) {
             // Preserve mods imported while the shared-storage permission was unavailable.
             // Preferences intentionally remain private and are never copied into public storage.
-            val privateLocation = ModStorage.privateLocation(
-                context,
-                activePackageName,
-                activeVersionName
-            )
+            val privateLocation = ModStorage.privateLocation(context, activePackageName)
             migrateLegacyFiles(privateLocation.modsDirectory, location.modsDirectory)
             migrateLegacyFiles(privateLocation.translatedDirectory, location.translatedDirectory)
         }
