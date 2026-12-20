@@ -548,6 +548,43 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         sentinel.appendSessionLog("INFO", "Lifecycle", message)
     }
 
+    private fun logFinishRequest(method: String) {
+        val caller = Throwable().stackTrace
+            .drop(3)
+            .take(8)
+            .joinToString(" <- ") { "${it.className}.${it.methodName}:${it.lineNumber}" }
+            .ifBlank { "caller unavailable" }
+        val message = "$method requested; caller=$caller"
+        Log.i(TAG, message)
+        if (::sentinel.isInitialized) sentinel.appendSessionLog("INFO", "FinishRequest", message)
+    }
+
+    override fun finish() {
+        logFinishRequest("finish()")
+        super.finish()
+    }
+
+    override fun finishAffinity() {
+        logFinishRequest("finishAffinity()")
+        super.finishAffinity()
+    }
+
+    override fun finishAndRemoveTask() {
+        logFinishRequest("finishAndRemoveTask()")
+        super.finishAndRemoveTask()
+    }
+
+    override fun finishAfterTransition() {
+        logFinishRequest("finishAfterTransition()")
+        super.finishAfterTransition()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        logLifecycleEvent("onBackPressed")
+        super.onBackPressed()
+    }
+
     override fun onResume() {
         super.onResume()
         logLifecycleEvent("onResume")
