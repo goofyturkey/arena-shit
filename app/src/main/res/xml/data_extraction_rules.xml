@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="copied_libs/" />
+        <exclude domain="file" path="cache/" />
+    </cloud-backup>
+</data-extraction-rules>
