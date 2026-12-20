@@ -18,6 +18,9 @@
 |      4. Lets BTD6's NativeLoader load Unity .so files via its DEX     |
 |         ClassLoader so JNI can resolve Unity classes                  |
 |      5. Instantiates UnityPlayer / UnityPlayerForActivityOrService    |
+|      6. Exposes UnityPlayer.currentActivity to native-attached JNI    |
+|         threads with a minimal system-loader shim; real Unity classes  |
+|         remain child-first in the BTD6 ClassLoader                    |
 +-----------------------------------+-----------------------------------+
                                     | JNI (libdartloader.so)
 +-----------------------------------v-----------------------------------+
@@ -43,6 +46,10 @@
 |                  MelonLogger / MelonPreferences shims                 |
 +-----------------------------------------------------------------------+
 ```
+
+### Native-thread JNI class lookup
+
+ART resolves `JNIEnv::FindClass` on native-attached threads through the process system ClassLoader, not the BTD6 ClassLoader that loaded Unity's native libraries. DartLoader therefore defines a minimal `com.unity3d.player.UnityPlayer` shim in the system loader containing only Unity's conventional `currentActivity` field, and mirrors the hosted Activity into it. The custom game loader is child-first for `com.unity3d.player.*`, so Java-side Unity code still uses BTD6's real `UnityPlayer` and `NativeLoader`; DartLoader does not append the full BTD6 APK to the system loader's search path.
 
 ## Runtime & Codegen ABI
 

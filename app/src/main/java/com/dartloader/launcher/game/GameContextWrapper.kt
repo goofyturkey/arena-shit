@@ -1,6 +1,7 @@
 package com.dartloader.launcher.game
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
@@ -37,6 +38,9 @@ object GameEnvironmentBuilder {
             hostContext.applicationInfo.nativeLibraryDir
         ).distinct().joinToString(File.pathSeparator)
 
+        NativeThreadUnityPlayerBridge.install(hostContext)
+        (hostContext as? Activity)?.let(NativeThreadUnityPlayerBridge::setCurrentActivity)
+
         // Try createPackageContext first for optimal Android ART resource/split registration
         val pkgCtx = runCatching {
             hostContext.createPackageContext(
@@ -45,7 +49,10 @@ object GameEnvironmentBuilder {
             )
         }.getOrNull()
 
-        val classLoader = PathClassLoader(dexPaths, nativePaths, hostContext.classLoader)
+        // The host APK includes a tiny system-loader UnityPlayer shim for JNI-created threads.
+        // Prefer BTD6's real Unity classes here so UnityPlayer, NativeLoader, and their helpers
+        // all retain one game-owned class identity.
+        val classLoader = GamePathClassLoader(dexPaths, nativePaths, hostContext.classLoader)
 
         val resources: Resources
         val assets: AssetManager
@@ -100,6 +107,35 @@ object GameEnvironmentBuilder {
             gameResources = resources,
             gameAppInfo = appInfo
         )
+    }
+}
+
+/** Loads Unity classes from BTD6 before delegating to the host/system loaders. */
+private class GamePathClassLoader(
+    dexPath: String,
+    librarySearchPath: String,
+    parent: ClassLoader
+) : PathClassLoader(dexPath, librarySearchPath, parent) {
+    override fun loadClass(name: String, resolve: Boolean): Class<*> {
+        if (!name.startsWith(UNITY_PLAYER_PACKAGE_PREFIX)) {
+            return super.loadClass(name, resolve)
+        }
+
+        synchronized(this) {
+            findLoadedClass(name)?.let { return it }
+            try {
+                val gameClass = findClass(name)
+                if (resolve) resolveClass(gameClass)
+                return gameClass
+            } catch (_: ClassNotFoundException) {
+                // Preserve normal delegation for Unity package classes absent from this APK.
+            }
+        }
+        return super.loadClass(name, resolve)
+    }
+
+    private companion object {
+        const val UNITY_PLAYER_PACKAGE_PREFIX = "com.unity3d.player."
     }
 }
 

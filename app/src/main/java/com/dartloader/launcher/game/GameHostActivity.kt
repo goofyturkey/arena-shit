@@ -164,6 +164,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         logStep("Mounting BTD6 APK resources & DEX...")
         val env = GameEnvironmentBuilder.build(this, game, libs)
         gameEnv = env
+        logStep("Registered UnityPlayer.currentActivity in the system ClassLoader for native-thread JNI lookups")
         if (libMain != null) {
             try {
                 env.gameClassLoader.loadClass(UNITY_NATIVE_LOADER_CLASS)
@@ -199,6 +200,11 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
     }
 
     private fun attachUnityPlayer(env: GameEnvironment) {
+        // Firebase's JNI helpers may look up UnityPlayer from native-created threads, whose
+        // FindClass path is the system loader. Keep its activity bridge current before any Unity
+        // class initialization can spawn those threads.
+        NativeThreadUnityPlayerBridge.setCurrentActivity(this)
+
         var resolvedClass: Class<*>? = null
         for (candidate in UNITY_PLAYER_CLASSES) {
             resolvedClass = runCatching { env.gameClassLoader.loadClass(candidate) }.getOrNull()
@@ -361,6 +367,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
 
     override fun onResume() {
         super.onResume()
+        if (gameEnv != null) NativeThreadUnityPlayerBridge.setCurrentActivity(this)
         invokeIfPresent(unityClass, unityPlayer, "resume")
         invokeIfPresent(unityClass, unityPlayer, "onResume")
         if (unityPlayer != null) startFrameLoop()
@@ -381,6 +388,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         sentinel.markCleanExit()
         invokeIfPresent(unityClass, unityPlayer, "destroy")
         invokeIfPresent(unityClass, unityPlayer, "quit")
+        if (gameEnv != null) NativeThreadUnityPlayerBridge.setCurrentActivity(null)
         super.onDestroy()
     }
 
