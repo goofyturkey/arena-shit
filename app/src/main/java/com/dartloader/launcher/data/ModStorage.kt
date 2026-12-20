@@ -9,7 +9,7 @@ import java.io.File
 
 /**
  * On shared storage, keep DartLoader beside Android's Download(s) directory:
- * /storage/emulated/0/DartLoader/<package>/<version>/.
+ * /storage/emulated/0/DartLoader/<package>.<version>/.
  *
  * Android 11+ requires the user to grant the special all-files permission before the launcher
  * can manage arbitrary .dll/.dmod files there. Until then, the same layout is kept privately so
@@ -77,7 +77,7 @@ object ModStorage {
     private fun gameDirectory(parent: File, packageName: String, versionName: String): File {
         val safePackage = safeSegment(packageName, "unknown-game")
         val safeVersion = safeSegment(versionName, "unknown-version")
-        return File(File(File(parent, ROOT_DIRECTORY), safePackage), safeVersion)
+        return File(File(parent, ROOT_DIRECTORY), "$safePackage.$safeVersion")
     }
 
     private fun safeSegment(value: String, fallback: String): String {
