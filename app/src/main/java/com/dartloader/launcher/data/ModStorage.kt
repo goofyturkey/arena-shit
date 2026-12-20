@@ -80,6 +80,13 @@ object ModStorage {
         return File(File(parent, ROOT_DIRECTORY), "$safePackage.$safeVersion")
     }
 
+    /** Previous development builds stored package and version as separate directory segments. */
+    fun previousGameDirectory(parent: File, packageName: String, versionName: String): File {
+        val safePackage = safeSegment(packageName, "unknown-game")
+        val safeVersion = safeSegment(versionName, "unknown-version")
+        return File(File(File(parent, ROOT_DIRECTORY), safePackage), safeVersion)
+    }
+
     private fun safeSegment(value: String, fallback: String): String {
         val safe = value.trim().replace(Regex("[^A-Za-z0-9._-]+"), "_")
         return safe.takeIf { it.isNotBlank() && it != "." && it != ".." } ?: fallback

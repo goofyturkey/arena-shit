@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Environment
 import android.provider.OpenableColumns
 import com.dartloader.launcher.nativebridge.NativeBridge
 import java.io.File
@@ -61,6 +62,24 @@ class ModRepository(
         migrateLegacyFiles(File(context.filesDir, "mods"), location.modsDirectory)
         migrateLegacyFiles(File(context.filesDir, "cache"), location.translatedDirectory)
         migrateLegacyFiles(File(context.filesDir, "prefs"), location.preferencesDirectory)
+
+        // Carry forward files created by earlier builds that used <package>/<version> folders.
+        val previousLocations = buildList {
+            if (location.usingSharedStorage) {
+                add(ModStorage.previousGameDirectory(
+                    Environment.getExternalStorageDirectory(),
+                    activePackageName,
+                    activeVersionName
+                ))
+            }
+            add(ModStorage.previousGameDirectory(context.filesDir, activePackageName, activeVersionName))
+        }.distinctBy { it.absolutePath }
+        previousLocations.forEach { previousGameDirectory ->
+            migrateLegacyFiles(File(previousGameDirectory, "Mods"), location.modsDirectory)
+            migrateLegacyFiles(File(previousGameDirectory, "Translated"), location.translatedDirectory)
+            migrateLegacyFiles(File(previousGameDirectory, "Prefs"), location.preferencesDirectory)
+        }
+
         if (location.usingSharedStorage) {
             // Preserve mods imported while the shared-storage permission was unavailable.
             // Preferences intentionally remain private and are never copied into public storage.
