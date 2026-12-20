@@ -90,7 +90,6 @@ object GameEnvironmentBuilder {
             // Keep all writable app data paths inside DartLoader's own sandbox.
             dataDir = hostAppInfo.dataDir
             deviceProtectedDataDir = hostAppInfo.deviceProtectedDataDir
-            credentialProtectedDataDir = hostAppInfo.credentialProtectedDataDir
         }
 
         return GameEnvironment(
