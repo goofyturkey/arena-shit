@@ -1,6 +1,5 @@
 package com.dartloader.launcher.game
 
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -32,8 +31,9 @@ import com.dartloader.launcher.data.CrashSentinel
 import com.dartloader.launcher.data.ModRepository
 import com.dartloader.launcher.data.PreferencesStore
 import com.dartloader.launcher.nativebridge.NativeBridge
-import java.io.File
+import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 
 /**
  * Geode-style host activity running in the isolated `:game` process.
@@ -47,6 +47,7 @@ import java.lang.reflect.Method
 class GameHostActivity : Activity(), Choreographer.FrameCallback {
     companion object {
         private const val TAG = "DartLoader/GameHost"
+        private const val UNITY_NATIVE_LOADER_CLASS = "com.unity3d.player.NativeLoader"
         const val EXTRA_SAFE_MODE = "extra_safe_mode"
         const val EXTRA_PACKAGE_NAME = "extra_package_name"
 
@@ -157,32 +158,32 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         logStep(if (safeMode) "Safe Mode enabled — 0 mods loaded" else "Translating ${enabledMods.size} enabled mod(s) to $hostAbi")
         NativeBridge.nativeLoadMods(enabledMods.toTypedArray())
 
-        // Preload Unity native libraries in dependency order
-        val loadOrder = listOf("libc++_shared.so", "libmain.so", "libunity.so", "libil2cpp.so")
-        for (name in loadOrder) {
-            val f: File = libs.file(name) ?: continue
-            if (name == "libc++_shared.so") {
-                runCatching { System.load(f.absolutePath) }
-                continue
-            }
-            logStep("Loading ${f.name}...")
-            @SuppressLint("UnsafeDynamicallyLoadedCode")
-            try {
-                System.load(f.absolutePath)
-            } catch (ule: UnsatisfiedLinkError) {
-                // Unity may load libil2cpp lazily or via its own namespace; log and continue for libmain/libil2cpp
-                sentinel.appendSessionLog("WARN", "Loader", "System.load(${f.name}): ${ule.message}")
-                if (name == "libunity.so") throw ule
-            }
-        }
-        if (libMain == null) {
-            sentinel.appendSessionLog("WARN", "Loader", "libmain.so not present; relying on libunity.so directly")
-        }
-
-        // Build merged ClassLoader, Resources, and AssetManager referencing unmodified BTD6 APKs
+        // Build the game ClassLoader before any Unity libraries are loaded. In particular,
+        // libmain.so's JNI_OnLoad resolves com.unity3d.player.NativeLoader; loading it with
+        // GameHostActivity's app ClassLoader first causes ART to abort on a pending JNI exception.
         logStep("Mounting BTD6 APK resources & DEX...")
         val env = GameEnvironmentBuilder.build(this, game, libs)
         gameEnv = env
+        if (libMain != null) {
+            try {
+                env.gameClassLoader.loadClass(UNITY_NATIVE_LOADER_CLASS)
+                sentinel.appendSessionLog(
+                    "INFO",
+                    "Loader",
+                    "Resolved $UNITY_NATIVE_LOADER_CLASS via BTD6 ClassLoader"
+                )
+            } catch (_: ClassNotFoundException) {
+                error(
+                    "${game.packageName} includes libmain.so, which requires $UNITY_NATIVE_LOADER_CLASS, " +
+                        "but that class is missing from the game APK classpath. Refusing to load libmain.so " +
+                        "with DartLoader's ClassLoader."
+                )
+            }
+        }
+        if (libMain == null) {
+            sentinel.appendSessionLog("WARN", "Loader", "libmain.so not present; relying on UnityPlayer's loader")
+        }
+        logStep("Game ClassLoader ready; UnityPlayer will load native libraries from ${libs.directory.name}")
 
         mainHandler.post {
             try {
@@ -204,8 +205,21 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         val cls = resolvedClass
             ?: error("Could not locate UnityPlayer class inside ${env.game.packageName}")
 
-        // Some Unity versions call static UnityPlayer.loadNative(libDir) or resolve via Context.
-        invokeStaticIfPresent(cls, "loadNative", arrayOf(String::class.java), arrayOf(env.extractedLibs.directory.absolutePath))
+        // Invoke Unity's loader from the BTD6 class, not GameHostActivity. Its JNI_OnLoad
+        // needs to resolve classes such as com.unity3d.player.NativeLoader in the game APK.
+        val usedUnityLoader = invokeStaticIfPresent(
+            cls,
+            "loadNative",
+            arrayOf(String::class.java),
+            arrayOf(env.extractedLibs.directory.absolutePath)
+        )
+        if (!usedUnityLoader) {
+            sentinel.appendSessionLog(
+                "INFO",
+                "Loader",
+                "${cls.name}.loadNative(String) not found; using UnityPlayer's built-in library loader"
+            )
+        }
 
         val instance = instantiateUnityPlayer(cls, this)
         unityClass = cls
@@ -427,8 +441,19 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         name: String,
         paramTypes: Array<Class<*>>,
         args: Array<Any?>
-    ) {
-        runCatching { cls.getMethod(name, *paramTypes).invoke(null, *args) }
+    ): Boolean {
+        val method = try {
+            cls.getMethod(name, *paramTypes)
+        } catch (_: NoSuchMethodException) {
+            return false
+        }
+        if (!Modifier.isStatic(method.modifiers)) return false
+        try {
+            method.invoke(null, *args)
+        } catch (e: InvocationTargetException) {
+            throw (e.targetException ?: e)
+        }
+        return true
     }
 
     private fun showStatusOverlay(title: String, subtitle: String) {

@@ -15,7 +15,9 @@
 |         as read-only into app-private files/copied_libs/              |
 |      3. Mounts base + split APK DEX & AssetManager/Resources while    |
 |         keeping writable storage in DartLoader's sandbox              |
-|      4. Instantiates UnityPlayer / UnityPlayerForActivityOrService    |
+|      4. Lets BTD6's NativeLoader load Unity .so files via its DEX     |
+|         ClassLoader so JNI can resolve Unity classes                  |
+|      5. Instantiates UnityPlayer / UnityPlayerForActivityOrService    |
 +-----------------------------------+-----------------------------------+
                                     | JNI (libdartloader.so)
 +-----------------------------------v-----------------------------------+
