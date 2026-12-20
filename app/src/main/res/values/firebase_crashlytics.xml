@@ -1,0 +1,9 @@
+<resources>
+    <!--
+        Crashlytics is loaded from the game's DEX, while its FirebaseApp uses DartLoader's
+        Application context. This host build does not run the Crashlytics Gradle plugin and has
+        no host mapping ID; the ID is only needed to associate obfuscated mapping files. Do not
+        let that host-only omission abort Unity startup.
+    -->
+    <bool name="com.google.firebase.crashlytics.RequireBuildId">false</bool>
+</resources>

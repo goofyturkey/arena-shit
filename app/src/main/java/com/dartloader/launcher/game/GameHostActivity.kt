@@ -654,8 +654,10 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
             addView(Button(context).apply {
                 text = "Return to DartLoader"
                 setOnClickListener {
+                    // This Activity intentionally overrides getPackageName() to expose BTD6 to
+                    // Unity. Build the launcher intent from the real host Application context.
                     startActivity(
-                        Intent(this@GameHostActivity, MainActivity::class.java)
+                        Intent(this@GameHostActivity.applicationContext, MainActivity::class.java)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                     )
                     finish()
