@@ -230,6 +230,20 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         }
 
         val instance = instantiateUnityPlayer(cls, this)
+        val unityActivityField = cls.getField("currentActivity")
+        check(
+            Modifier.isStatic(unityActivityField.modifiers) &&
+                Activity::class.java.isAssignableFrom(unityActivityField.type) &&
+                unityActivityField.get(null) === this
+        ) {
+            "${cls.name} did not retain GameHostActivity in its currentActivity field; " +
+                "Unity must be constructed with an Activity, not a ContextWrapper"
+        }
+        sentinel.appendSessionLog(
+            "INFO",
+            "GameHost",
+            "${cls.name}.currentActivity points to the active GameHostActivity"
+        )
         unityClass = cls
         unityPlayer = instance
 
@@ -270,23 +284,24 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
     }
 
     private fun instantiateUnityPlayer(cls: Class<*>, activity: Activity): Any {
-        val wrapped = GameContextWrapper(activity, gameEnv!!)
-        // Unity's Activity constructor needs the real host Activity. Context-only constructors
-        // get a package-aware wrapper so resource lookups resolve against the BTD6 APK.
-        runCatching { return cls.getConstructor(Activity::class.java).newInstance(activity) }
-        runCatching { return cls.getConstructor(Context::class.java).newInstance(wrapped) }
+        // Unity 6's Context constructor only initializes mActivity/currentActivity when its
+        // Context is actually an Activity. GameHostActivity already overrides package/resource
+        // accessors with BTD6's identity, so passing it directly preserves those resources too.
+        val activityConstructor = runCatching { cls.getConstructor(Activity::class.java) }.getOrNull()
+        if (activityConstructor != null) return activityConstructor.newInstance(activity)
 
-        // Unity 6 commonly uses (Context, IUnityPlayerLifecycleEvents). Select a context
-        // argument compatible with the constructor and preserve BTD6's package/resource view.
+        val contextConstructor = runCatching { cls.getConstructor(Context::class.java) }.getOrNull()
+        if (contextConstructor != null) return contextConstructor.newInstance(activity)
+
+        // Unity 6 commonly uses (Context, IUnityPlayerLifecycleEvents). Never pass a
+        // ContextWrapper here: UnityPlayer's Activity fields would remain null.
         val twoArg = cls.constructors.firstOrNull { constructor ->
             constructor.parameterTypes.size == 2 &&
-                (constructor.parameterTypes[0].isInstance(wrapped) || constructor.parameterTypes[0].isInstance(activity))
+                Context::class.java.isAssignableFrom(constructor.parameterTypes[0]) &&
+                constructor.parameterTypes[0].isInstance(activity)
         }
-        if (twoArg != null) {
-            val contextArg = if (twoArg.parameterTypes[0].isInstance(wrapped)) wrapped else activity
-            return twoArg.newInstance(contextArg, null)
-        }
-        error("No compatible constructor found on ${cls.name}")
+        if (twoArg != null) return twoArg.newInstance(activity, null)
+        error("No Activity-compatible constructor found on ${cls.name}")
     }
 
     private fun scheduleIl2CppAttach() {
