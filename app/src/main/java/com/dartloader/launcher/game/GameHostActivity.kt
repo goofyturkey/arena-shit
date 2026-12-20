@@ -204,6 +204,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         // FindClass path is the system loader. Keep its activity bridge current before any Unity
         // class initialization can spawn those threads.
         NativeThreadUnityPlayerBridge.setCurrentActivity(this)
+        initializeGameFirebase(env)
 
         var resolvedClass: Class<*>? = null
         for (candidate in UNITY_PLAYER_CLASSES) {
@@ -302,6 +303,94 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         }
         if (twoArg != null) return twoArg.newInstance(activity, null)
         error("No Activity-compatible constructor found on ${cls.name}")
+    }
+
+    /**
+     * Firebase's Android components are normally discovered from the launched app's manifest by
+     * FirebaseInitProvider. We host BTD6's DEX inside DartLoader's process instead, so that
+     * provider never runs and FirebaseApp would otherwise inspect DartLoader's manifest. Seed the
+     * default FirebaseApp with a BTD6-aware context before Unity/Firebase native code starts.
+     */
+    private fun initializeGameFirebase(env: GameEnvironment) {
+        if (env.extractedLibs.libFiles.keys.none { it.startsWith("libFirebaseCppApp") }) return
+
+        try {
+            val gameContext = GameContextWrapper(applicationContext, env)
+            check(gameContext.applicationContext === gameContext) {
+                "BTD6 Firebase context did not retain its game package identity"
+            }
+
+            val firebaseAppClass = env.gameClassLoader.loadClass("com.google.firebase.FirebaseApp")
+            val initializeApp = firebaseAppClass.getMethod("initializeApp", Context::class.java)
+            check(Modifier.isStatic(initializeApp.modifiers)) {
+                "FirebaseApp.initializeApp(Context) is not static"
+            }
+            val firebaseApp = initializeApp.invoke(null, gameContext)
+                ?: error("FirebaseApp.initializeApp(Context) returned null for ${env.game.packageName}")
+
+            val firebaseAppName = firebaseAppClass.getMethod("getName").invoke(firebaseApp) as? String
+            check(firebaseAppName == "[DEFAULT]") {
+                "Expected BTD6 Firebase default app, got ${firebaseAppName ?: "null"}"
+            }
+            val storedContext = firebaseAppClass.getMethod("getApplicationContext")
+                .invoke(firebaseApp) as? Context
+                ?: error("FirebaseApp did not retain an Android Context")
+            check(storedContext.packageName == env.game.packageName) {
+                "FirebaseApp retained ${storedContext.packageName}, " +
+                    "not BTD6 package ${env.game.packageName}"
+            }
+
+            val crashlyticsClass = env.gameClassLoader
+                .loadClass("com.google.firebase.crashlytics.FirebaseCrashlytics")
+            val getCrashlytics = crashlyticsClass.getMethod("getInstance")
+            check(Modifier.isStatic(getCrashlytics.modifiers)) {
+                "FirebaseCrashlytics.getInstance() is not static"
+            }
+            val crashlytics = getCrashlytics.invoke(null)
+                ?: error("FirebaseCrashlytics.getInstance() returned null")
+
+            // Firebase C++ 13.10.0 reads these exact Java fields with GetObjectField. Verify both
+            // receivers are non-null now, before UnityMain reaches nativeRender().
+            val core = readInstanceField(crashlytics, "core")
+                ?: error("FirebaseCrashlytics.core is null")
+            check(readInstanceField(core, "dataCollectionArbiter") != null) {
+                "CrashlyticsCore.dataCollectionArbiter is null"
+            }
+
+            sentinel.appendSessionLog(
+                "INFO",
+                "Firebase",
+                "Initialized ${env.game.packageName} Firebase default app; " +
+                    "Crashlytics instance, core, and dataCollectionArbiter are non-null " +
+                    "(context=${storedContext.packageName})"
+            )
+        } catch (t: Throwable) {
+            val cause = unwrapInvocationTarget(t)
+            sentinel.appendSessionLog(
+                "ERROR",
+                "Firebase",
+                "BTD6 Firebase preflight failed: ${cause.javaClass.simpleName}: ${cause.message}"
+            )
+            throw IllegalStateException(
+                "Could not initialize BTD6 Firebase components before Unity startup: " +
+                    (cause.message ?: cause.javaClass.simpleName),
+                cause
+            )
+        }
+    }
+
+    private fun readInstanceField(instance: Any, name: String): Any? {
+        var owner: Class<*>? = instance.javaClass
+        while (true) {
+            val current = owner ?: break
+            val field = current.declaredFields.firstOrNull { it.name == name }
+            if (field != null) {
+                field.isAccessible = true
+                return field.get(instance)
+            }
+            owner = current.superclass
+        }
+        error("Field $name was not found on ${instance.javaClass.name} or its superclasses")
     }
 
     private fun scheduleIl2CppAttach() {
