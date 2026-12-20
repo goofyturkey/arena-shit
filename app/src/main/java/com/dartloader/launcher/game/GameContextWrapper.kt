@@ -143,9 +143,8 @@ class GameContextWrapper(
     base: Context,
     private val env: GameEnvironment
 ) : ContextWrapper(base) {
-    // FirebaseApp retains getApplicationContext() and discovers component metadata from it. Keep
-    // that context package-aware instead of handing Firebase DartLoader's Application/manifest.
-    override fun getApplicationContext(): Context = this
+    // Use this only to read BTD6 resources/options. FirebaseApp itself must retain the real host
+    // Application context so Google services validate the caller against DartLoader's UID/package.
     override fun getClassLoader(): ClassLoader = env.gameClassLoader
     override fun getPackageName(): String = env.game.packageName
     override fun getAssets(): AssetManager = env.gameAssets

@@ -1,6 +1,7 @@
 package com.dartloader.launcher.game
 
 import android.app.Activity
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -306,27 +307,43 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
     }
 
     /**
-     * Firebase's Android components are normally discovered from the launched app's manifest by
-     * FirebaseInitProvider. We host BTD6's DEX inside DartLoader's process instead, so that
-     * provider never runs and FirebaseApp would otherwise inspect DartLoader's manifest. Seed the
-     * default FirebaseApp with a BTD6-aware context before Unity/Firebase native code starts.
+     * FirebaseInitProvider does not run for BTD6 inside DartLoader's process. Read BTD6's
+     * FirebaseOptions from its resources, but initialize FirebaseApp with the real DartLoader
+     * Application so Google services validate the package against our UID. The host manifest
+     * declares the Crashlytics, NDK, and Installations registrars needed by Firebase C++.
      */
     private fun initializeGameFirebase(env: GameEnvironment) {
         if (env.extractedLibs.libFiles.keys.none { it.startsWith("libFirebaseCppApp") }) return
 
         try {
             val gameContext = GameContextWrapper(applicationContext, env)
-            check(gameContext.applicationContext === gameContext) {
-                "BTD6 Firebase context did not retain its game package identity"
+            val firebaseOptionsClass = env.gameClassLoader.loadClass("com.google.firebase.FirebaseOptions")
+            val fromResource = firebaseOptionsClass.getMethod("fromResource", Context::class.java)
+            check(Modifier.isStatic(fromResource.modifiers)) {
+                "FirebaseOptions.fromResource(Context) is not static"
             }
+            val options = fromResource.invoke(null, gameContext)
+                ?: error("Could not read FirebaseOptions from ${env.game.packageName} resources")
 
             val firebaseAppClass = env.gameClassLoader.loadClass("com.google.firebase.FirebaseApp")
-            val initializeApp = firebaseAppClass.getMethod("initializeApp", Context::class.java)
+            val initializeApp = firebaseAppClass.getMethod(
+                "initializeApp",
+                Context::class.java,
+                firebaseOptionsClass
+            )
             check(Modifier.isStatic(initializeApp.modifiers)) {
-                "FirebaseApp.initializeApp(Context) is not static"
+                "FirebaseApp.initializeApp(Context, FirebaseOptions) is not static"
             }
-            val firebaseApp = initializeApp.invoke(null, gameContext)
-                ?: error("FirebaseApp.initializeApp(Context) returned null for ${env.game.packageName}")
+            val hostApplication = applicationContext
+            check(hostApplication is Application) {
+                "Expected DartLoader Application for Firebase, got ${hostApplication.javaClass.name}"
+            }
+            check(hostApplication.applicationInfo.uid == android.os.Process.myUid()) {
+                "Firebase Application UID ${hostApplication.applicationInfo.uid} does not match " +
+                    "the current process UID ${android.os.Process.myUid()}"
+            }
+            val firebaseApp = initializeApp.invoke(null, hostApplication, options)
+                ?: error("FirebaseApp.initializeApp(Context, FirebaseOptions) returned null")
 
             val firebaseAppName = firebaseAppClass.getMethod("getName").invoke(firebaseApp) as? String
             check(firebaseAppName == "[DEFAULT]") {
@@ -335,9 +352,9 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
             val storedContext = firebaseAppClass.getMethod("getApplicationContext")
                 .invoke(firebaseApp) as? Context
                 ?: error("FirebaseApp did not retain an Android Context")
-            check(storedContext.packageName == env.game.packageName) {
-                "FirebaseApp retained ${storedContext.packageName}, " +
-                    "not BTD6 package ${env.game.packageName}"
+            check(storedContext.packageName == hostApplication.packageName) {
+                "FirebaseApp retained ${storedContext.packageName}, not the host package " +
+                    hostApplication.packageName
             }
 
             val crashlyticsClass = env.gameClassLoader
@@ -360,9 +377,8 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
             sentinel.appendSessionLog(
                 "INFO",
                 "Firebase",
-                "Initialized ${env.game.packageName} Firebase default app; " +
-                    "Crashlytics instance, core, and dataCollectionArbiter are non-null " +
-                    "(context=${storedContext.packageName})"
+                "Initialized BTD6 Firebase options with host context=${storedContext.packageName}; " +
+                    "Crashlytics instance, core, and dataCollectionArbiter are non-null"
             )
         } catch (t: Throwable) {
             val cause = unwrapInvocationTarget(t)
