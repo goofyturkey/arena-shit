@@ -36,19 +36,19 @@ class ModRepository(
 
     @Synchronized
     private fun currentStorageLocation(): ModStorageLocation {
-        var location = ModStorage.location(context, activePackageName)
+        var location = ModStorage.location(context, activePackageName, activeVersionName)
         try {
             prepareStorageLocation(location)
         } catch (sharedStorageError: Exception) {
             if (!location.usingSharedStorage) throw sharedStorageError
-            location = ModStorage.privateLocation(context, activePackageName)
+            location = ModStorage.privateLocation(context, activePackageName, activeVersionName)
             prepareStorageLocation(location)
         }
         return location
     }
 
     private fun prepareStorageLocation(location: ModStorageLocation) {
-        val key = location.gameDirectory.absolutePath
+        val key = "${location.gameDirectory.absolutePath}|${location.preferencesDirectory.absolutePath}"
         if (key in preparedLayouts) return
         listOf(
             location.modsDirectory,
@@ -61,7 +61,18 @@ class ModRepository(
         }
         migrateLegacyFiles(File(context.filesDir, "mods"), location.modsDirectory)
         migrateLegacyFiles(File(context.filesDir, "cache"), location.translatedDirectory)
-        migrateLegacyFiles(File(context.filesDir, "prefs"), location.preferencesDirectory)
+        val privatePackageDirectory =
+            ModStorage.privateLocation(context, activePackageName, activeVersionName).gameDirectory
+        val previousPackageOnlyPrefs = File(privatePackageDirectory, "Prefs")
+        val preferenceMigrationMarker = File(privatePackageDirectory, ".preferences-versioned-v1")
+        if (activeVersionName != "unknown-version" && !preferenceMigrationMarker.exists()) {
+            migrateLegacyFiles(File(context.filesDir, "prefs"), location.preferencesDirectory)
+            migrateLegacyFiles(previousPackageOnlyPrefs, location.preferencesDirectory)
+            runCatching {
+                preferenceMigrationMarker.parentFile?.mkdirs()
+                preferenceMigrationMarker.writeText(activeVersionName)
+            }
+        }
 
         // Carry forward files created by earlier builds that used package/version folders.
         val previousLocations = buildList {
@@ -82,7 +93,7 @@ class ModRepository(
         if (location.usingSharedStorage) {
             // Preserve mods imported while the shared-storage permission was unavailable.
             // Preferences intentionally remain private and are never copied into public storage.
-            val privateLocation = ModStorage.privateLocation(context, activePackageName)
+            val privateLocation = ModStorage.privateLocation(context, activePackageName, activeVersionName)
             migrateLegacyFiles(privateLocation.modsDirectory, location.modsDirectory)
             migrateLegacyFiles(privateLocation.translatedDirectory, location.translatedDirectory)
         }
@@ -120,7 +131,9 @@ class ModRepository(
 
     fun listMods(): List<InstalledMod> {
         val disabled = prefs.disabledModIds(activeModScope)
-        val files = modsDir.listFiles { f -> f.isFile && f.name.endsWith(".dll", ignoreCase = true) }
+        val files = modsDir.listFiles { f ->
+            f.isFile && !f.name.startsWith(".") && f.name.endsWith(".dll", ignoreCase = true)
+        }
             ?.sortedBy { it.name.lowercase() }
             ?: emptyList()
         return files.map { file ->
@@ -166,6 +179,50 @@ class ModRepository(
         )
     }
 
+    /** Save a catalog download through the same native .NET/BTD6 validation as local imports. */
+    @Synchronized
+    fun importDownloadedMod(fileName: String, bytes: ByteArray): Result<InstalledMod> = runCatching {
+        require(bytes.isNotEmpty()) { "Downloaded file is empty" }
+        require(bytes.size <= 96 * 1024 * 1024) { "Downloaded DLL exceeds the 96 MB limit" }
+        val rawName = fileName.substringAfterLast('/').substringAfterLast('\\')
+        val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .take(180)
+            .takeIf { it.isNotBlank() && it != ".dll" }
+            ?.let { if (it.endsWith(".dll", ignoreCase = true)) "${it.dropLast(4)}.dll" else "$it.dll" }
+            ?: "downloaded_mod.dll"
+        val directory = modsDir
+        val baseName = safeName.removeSuffix(".dll")
+        var destination = File(directory, safeName)
+        var duplicate = 2
+        while (destination.exists()) {
+            destination = File(directory, "${baseName}_$duplicate.dll")
+            duplicate++
+        }
+
+        val temporary = File(directory, ".${destination.name}.${System.nanoTime()}.pending.dll")
+        try {
+            FileOutputStream(temporary).use { output ->
+                output.write(bytes)
+                output.fd.sync()
+            }
+            val inspection = NativeBridge.inspectMod(temporary.absolutePath)
+            if (!inspection.ok) {
+                error("Not a valid .NET MelonLoader DLL: ${inspection.error}")
+            }
+            check(temporary.renameTo(destination)) { "Could not save the validated DLL to mod storage" }
+            InstalledMod(
+                id = destination.name,
+                fileName = destination.name,
+                filePath = destination.absolutePath,
+                sizeBytes = destination.length(),
+                enabled = true,
+                inspection = inspection
+            )
+        } finally {
+            temporary.delete()
+        }
+    }
+
     fun setEnabled(mod: InstalledMod, enabled: Boolean) {
         prefs.setModEnabled(mod.id, enabled, activeModScope)
     }
@@ -190,7 +247,9 @@ class ModRepository(
 
     fun enabledModPaths(): List<String> {
         val disabled = prefs.disabledModIds(activeModScope)
-        return modsDir.listFiles { f -> f.isFile && f.name.endsWith(".dll", ignoreCase = true) }
+        return modsDir.listFiles { f ->
+            f.isFile && !f.name.startsWith(".") && f.name.endsWith(".dll", ignoreCase = true)
+        }
             ?.filter { it.name !in disabled }
             ?.map { it.absolutePath }
             ?.sorted()

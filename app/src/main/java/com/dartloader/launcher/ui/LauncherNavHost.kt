@@ -102,7 +102,13 @@ fun LauncherNavHost(
                     onInspect = { viewModel.inspectMod(it) },
                     onDelete = viewModel::deleteMod,
                     onPrecompileAll = viewModel::precompileAllEnabled,
-                    onRequestStorageAccess = onRequestModStorageAccess
+                    onRequestStorageAccess = onRequestModStorageAccess,
+                    onOpenCatalog = viewModel::openModCatalog,
+                    onCloseCatalog = viewModel::closeModCatalog,
+                    onCatalogSearchChange = viewModel::setCatalogSearchQuery,
+                    onRefreshCatalog = viewModel::refreshModCatalog,
+                    onLoadMoreCatalog = viewModel::loadMoreCatalogMods,
+                    onDownloadCatalogMod = viewModel::downloadCatalogMod
                 )
                 "inspector" -> InspectorScreen(
                     state = state,

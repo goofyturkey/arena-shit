@@ -149,6 +149,17 @@ fun LogsScreen(
             }
         }
 
+        item {
+            DartCard {
+                Text("Capture a Unity finish trace", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Install a debug tracing build, launch Bloons TD 6, and reproduce the exit once. Then open Logs & Diagnostics → Logcat → Refresh → Copy. Include the nearest UnityMessage dispatch line, any FinishRequest entry, and nearby lifecycle lines.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+            }
+        }
+
         if (selectedTab == 0) {
             if (!crash.isNullOrBlank()) {
                 item {

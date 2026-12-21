@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.util.Printer
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.KeyEvent
@@ -27,6 +28,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.dartloader.launcher.BuildConfig
 import com.dartloader.launcher.MainActivity
 import com.dartloader.launcher.data.CrashSentinel
 import com.dartloader.launcher.data.ModRepository
@@ -72,6 +74,14 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
     private var extractedIl2CppPath: String = ""
     private val mainHandler = Handler(Looper.getMainLooper())
     private var attachAttempts = 0
+    private var unityHandlerMessageTracing = false
+    private val unityHandlerMessagePrinter = Printer { line ->
+        if (line.startsWith(">>>>> Dispatching to") && line.contains("com.unity3d.player.")) {
+            val message = "Main looper: $line"
+            Log.d(TAG, message)
+            if (::sentinel.isInitialized) sentinel.appendSessionLog("DEBUG", "UnityMessage", message)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -149,7 +159,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         }
         extractedIl2CppPath = libIl2Cpp.absolutePath
 
-        // Keep source DLLs, translated outputs, and mod preferences under this exact BTD6 version.
+        // Keep Mods/Translated package-shared while native preferences stay private and version-specific.
         val repo = ModRepository(this, prefs)
         repo.selectGame(game, pkgName)
         val modStorage = repo.storageLocation()
@@ -214,6 +224,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
     }
 
     private fun attachUnityPlayer(env: GameEnvironment) {
+        startUnityHandlerMessageTracing()
         // Firebase's JNI helpers may look up UnityPlayer from native-created threads, whose
         // FindClass path is the system loader. Keep its activity bridge current before any Unity
         // class initialization can spawn those threads.
@@ -541,6 +552,25 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         invokeIfPresent(unityClass, unityPlayer, "newIntent", arrayOf(Intent::class.java), arrayOf(intent))
     }
 
+    private fun startUnityHandlerMessageTracing() {
+        if (!BuildConfig.DEBUG || unityHandlerMessageTracing) return
+        // GameHostActivity runs in its own process. Filter the main looper printer to Unity's
+        // Handler dispatch starts so the opaque `handleMessage` caller can be paired with what.
+        Looper.getMainLooper().setMessageLogging(unityHandlerMessagePrinter)
+        unityHandlerMessageTracing = true
+        sentinel.appendSessionLog(
+            "INFO",
+            "UnityMessage",
+            "Tracing main-looper dispatches to com.unity3d.player handlers (debug builds only)"
+        )
+    }
+
+    private fun stopUnityHandlerMessageTracing() {
+        if (!unityHandlerMessageTracing) return
+        Looper.getMainLooper().setMessageLogging(null)
+        unityHandlerMessageTracing = false
+    }
+
     private fun logLifecycleEvent(event: String) {
         val message = "$event: finishing=$isFinishing, " +
             "changingConfigurations=$isChangingConfigurations, unityHosted=${unityPlayer != null}"
@@ -625,6 +655,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
             )
         }
         if (gameEnv != null) NativeThreadUnityPlayerBridge.setCurrentActivity(null)
+        stopUnityHandlerMessageTracing()
         super.onDestroy()
     }
 

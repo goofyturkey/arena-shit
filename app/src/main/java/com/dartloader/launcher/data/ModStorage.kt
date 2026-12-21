@@ -40,25 +40,43 @@ object ModStorage {
         }
     }
 
-    fun location(context: Context, packageName: String): ModStorageLocation =
-        createLocation(context, packageName, hasSharedStorageAccess(context))
+    fun location(
+        context: Context,
+        packageName: String,
+        versionName: String = "unknown-version"
+    ): ModStorageLocation = createLocation(
+        context,
+        packageName,
+        versionName,
+        hasSharedStorageAccess(context)
+    )
 
-    fun privateLocation(context: Context, packageName: String): ModStorageLocation =
-        createLocation(context, packageName, usingSharedStorage = false)
+    fun privateLocation(
+        context: Context,
+        packageName: String,
+        versionName: String = "unknown-version"
+    ): ModStorageLocation = createLocation(
+        context,
+        packageName,
+        versionName,
+        usingSharedStorage = false
+    )
 
     private fun createLocation(
         context: Context,
         packageName: String,
+        versionName: String,
         usingSharedStorage: Boolean
     ): ModStorageLocation {
         val publicGameDirectory = gameDirectory(Environment.getExternalStorageDirectory(), packageName)
         val privateGameDirectory = gameDirectory(context.filesDir, packageName)
         val activeGameDirectory = if (usingSharedStorage) publicGameDirectory else privateGameDirectory
+        val safeVersion = safeSegment(versionName, "unknown-version")
         return ModStorageLocation(
             gameDirectory = activeGameDirectory,
             modsDirectory = File(activeGameDirectory, "Mods"),
             translatedDirectory = File(activeGameDirectory, "Translated"),
-            preferencesDirectory = File(privateGameDirectory, "Prefs"),
+            preferencesDirectory = File(File(privateGameDirectory, safeVersion), "Prefs"),
             publicGameDirectory = publicGameDirectory,
             usingSharedStorage = usingSharedStorage
         )

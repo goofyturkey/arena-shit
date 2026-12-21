@@ -130,7 +130,13 @@ Original `.dll` files and translated outputs are stored outside `Downloads`, in 
 /storage/emulated/0/DartLoader/com.ninjakiwi.bloonstd6/Translated/
 ```
 
-Game-specific preferences remain private to the app. On Android 11 and newer, grant DartLoader **All files access** from the Mods or Settings screen to use the shared folder. Until permission is granted, the launcher uses a private fallback and displays its current and shared paths. Existing internal mod files are copied into the selected game-version folder on first access.
+Mod and translated-output folders are package-only and are reused across game updates. Native preferences stay private and version-specific under the app's internal `DartLoader/<package>/<version>/Prefs` path; disabled-mod preferences are also scoped by package and version. On Android 11 and newer, grant DartLoader **All files access** from the Mods or Settings screen to use the shared folders. Until permission is granted, the launcher uses a private package-only fallback and displays the current and public paths. Existing files are migrated from both earlier versioned layouts on first access. Shared-storage access must be verified on-device; the launcher reports whether it actually selected the shared path.
+
+### In-app BTD Mod Helper catalog
+
+The Mods screen can browse the BTD Mod Helper catalog without leaving DartLoader. It searches GitHub repositories tagged `btd6-mod` and `btd6-mods`, reads `ModHelperData.cs`/`.json`/`.txt` and monorepo `ModHelperMods.json`, and applies the helper's `modders.json` verified/banned policy. DLLs or ZIP release assets are downloaded in-app and passed through the same native .NET/MelonLoader validation as local imports before they are saved in the active package's `Mods` folder. Catalog search uses GitHub's unauthenticated API and can be rate-limited.
+
+Catalog metadata can be stale or incomplete: game-version targets are advisory, a mod's MelonLoader metadata does not prove DartLoader runtime compatibility, and dependencies are not fetched automatically. A downloaded DLL is executable code inside the game process. Mod Helper's verified-author marker is not a security audit, and native validation checks assembly/metadata rather than behavior; only install mods from authors and repositories you trust. In Logs & Diagnostics, a debug build can record Unity Handler message IDs around finish requests; after reproducing an exit, use **Logcat → Refresh → Copy** and include the nearby `UnityMessage`, `FinishRequest`, and lifecycle lines.
 
 ### Deep Links
 

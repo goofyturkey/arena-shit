@@ -4,6 +4,8 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.dartloader.launcher.data.BtdModCatalogEntry
+import com.dartloader.launcher.data.BtdModCatalogRepository
 import com.dartloader.launcher.data.CrashSentinel
 import com.dartloader.launcher.data.GameVariant
 import com.dartloader.launcher.data.InstalledGameInfo
@@ -17,6 +19,7 @@ import com.dartloader.launcher.data.TargetArch
 import com.dartloader.launcher.data.TranslationReport
 import com.dartloader.launcher.game.GamePackageLocator
 import com.dartloader.launcher.nativebridge.NativeBridge
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,6 +35,16 @@ data class LauncherUiState(
     val nativeError: String? = null,
     val gameInfo: InstalledGameInfo? = null,
     val mods: List<InstalledMod> = emptyList(),
+    val catalogVisible: Boolean = false,
+    val catalogMods: List<BtdModCatalogEntry> = emptyList(),
+    val catalogPage: Int = 0,
+    val catalogHasMore: Boolean = false,
+    val catalogTotalRepositories: Int = 0,
+    val catalogForceVerifiedOnly: Boolean = false,
+    val catalogLoading: Boolean = false,
+    val catalogError: String? = null,
+    val catalogSearchQuery: String = "",
+    val catalogDownloadingId: String? = null,
     val runtimeStatus: RuntimeStatus = RuntimeStatus(),
     val sessionLogLines: List<String> = emptyList(),
     val logcatLines: List<String> = emptyList(),
@@ -56,9 +69,17 @@ data class LauncherUiState(
         get() = gameInfo == null || gameInfo.availableAbis.isEmpty() || hostAbi in gameInfo.availableAbis
 }
 
+private fun versionPrefixMatches(declared: String, installed: String): Boolean {
+    val declaredParts = Regex("\\d+").findAll(declared).mapNotNull { it.value.toIntOrNull() }.toList()
+    val installedParts = Regex("\\d+").findAll(installed).mapNotNull { it.value.toIntOrNull() }.toList()
+    return declaredParts.isNotEmpty() && declaredParts.size <= installedParts.size &&
+        declaredParts.indices.all { declaredParts[it] == installedParts[it] }
+}
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = PreferencesStore(application)
     private val repo = ModRepository(application, prefs)
+    private val catalog = BtdModCatalogRepository()
     private val sentinel = CrashSentinel(application)
 
     private val _uiState = MutableStateFlow(LauncherUiState())
@@ -74,6 +95,102 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissBanner() {
         _uiState.update { it.copy(bannerMessage = null) }
+    }
+
+    fun openModCatalog() {
+        _uiState.update { it.copy(catalogVisible = true) }
+        val state = _uiState.value
+        if (state.catalogPage == 0 && !state.catalogLoading) loadCatalogPage(1, replace = true)
+    }
+
+    fun closeModCatalog() {
+        _uiState.update { it.copy(catalogVisible = false) }
+    }
+
+    fun setCatalogSearchQuery(query: String) {
+        _uiState.update { it.copy(catalogSearchQuery = query) }
+    }
+
+    fun refreshModCatalog() {
+        loadCatalogPage(1, replace = true)
+    }
+
+    fun loadMoreCatalogMods() {
+        val state = _uiState.value
+        if (state.catalogHasMore && !state.catalogLoading) {
+            loadCatalogPage(state.catalogPage + 1, replace = false)
+        }
+    }
+
+    private fun loadCatalogPage(page: Int, replace: Boolean) {
+        if (_uiState.value.catalogLoading) return
+        _uiState.update { it.copy(catalogLoading = true, catalogError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val result = catalog.loadPage(page)
+                _uiState.update { current ->
+                    val entries = if (replace) result.mods else current.catalogMods + result.mods
+                    current.copy(
+                        catalogMods = entries.distinctBy { it.identifier.lowercase() },
+                        catalogPage = result.currentPage,
+                        catalogHasMore = result.hasMore,
+                        catalogTotalRepositories = result.totalRepositories,
+                        catalogForceVerifiedOnly = result.forceVerifiedOnly,
+                        catalogLoading = false,
+                        catalogError = null
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val message = error.message.orEmpty()
+                val userMessage = when {
+                    message.contains("rate limit", ignoreCase = true) ||
+                        message.contains("HTTP 403", ignoreCase = true) ||
+                        message.contains("HTTP 429", ignoreCase = true) ->
+                        "GitHub's unauthenticated API limit was reached or access was refused. Wait and retry. $message"
+                    message.isNotBlank() -> message
+                    else -> "Could not load the BTD Mod Helper catalog. Check your connection and retry."
+                }
+                _uiState.update { it.copy(catalogLoading = false, catalogError = userMessage) }
+            }
+        }
+    }
+
+    fun downloadCatalogMod(entry: BtdModCatalogEntry) {
+        if (_uiState.value.catalogDownloadingId != null) return
+        _uiState.update { it.copy(catalogDownloadingId = entry.identifier, catalogError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val downloaded = catalog.download(entry)
+                val installed = repo.importDownloadedMod(downloaded.fileName, downloaded.bytes).getOrThrow()
+                val targetVersion = entry.worksOnVersion.ifBlank { "not declared" }
+                val installedVersion = _uiState.value.gameInfo?.versionName?.takeIf { it.isNotBlank() } ?: "unknown"
+                val compatibility = if (entry.worksOnVersion.isBlank()) {
+                    "Game version is not declared in catalog metadata."
+                } else if (versionPrefixMatches(entry.worksOnVersion, installedVersion)) {
+                    "Catalog target matches installed game $installedVersion."
+                } else {
+                    "Catalog target $targetVersion may not match installed game $installedVersion."
+                }
+                val message = "Downloaded and native-validated ${installed.displayName}. $compatibility " +
+                    "Review dependencies and loader compatibility before launching."
+                _uiState.update { it.copy(catalogDownloadingId = null, bannerMessage = message) }
+                refreshAll()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val detail = error.message.orEmpty()
+                val message = if (detail.contains("rate limit", ignoreCase = true) ||
+                    detail.contains("HTTP 403", ignoreCase = true) ||
+                    detail.contains("HTTP 429", ignoreCase = true)) {
+                    "GitHub rate limit/access error while downloading. Wait and retry. $detail"
+                } else {
+                    "Download failed: ${detail.ifBlank { "unknown error" }}"
+                }
+                _uiState.update { it.copy(catalogDownloadingId = null, bannerMessage = message) }
+            }
+        }
     }
 
     fun refreshAll() {
