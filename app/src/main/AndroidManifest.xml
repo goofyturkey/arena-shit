@@ -32,6 +32,12 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.DartLoader">
 
+        <!-- Unity Android Notifications assumes ApplicationInfo.metaData is non-null and needs
+             the host Activity to open when a notification is tapped. -->
+        <meta-data
+            android:name="custom_notification_android_activity"
+            android:value="com.dartloader.launcher.game.GameHostActivity" />
+
         <!-- Main Geode-style launcher UI activity -->
         <activity
             android:name=".MainActivity"

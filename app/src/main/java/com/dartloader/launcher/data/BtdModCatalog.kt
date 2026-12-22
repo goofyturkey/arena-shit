@@ -68,6 +68,8 @@ class BtdModCatalogRepository {
         private const val MOD_HELPER_BRANCH = "master"
         private const val PAGE_SIZE = 30
         private const val SEARCH_MAX_RESULTS = 1000
+        private const val MIN_GAME_VERSION_MAJOR = 40
+        private val GAME_VERSION_MAJOR_REGEX = Regex("^\\s*v?(\\d+)", RegexOption.IGNORE_CASE)
         private const val MAX_METADATA_BYTES = 2 * 1024 * 1024
         private const val MAX_DOWNLOAD_BYTES = 128 * 1024 * 1024
         private const val MAX_DLL_BYTES = 96 * 1024 * 1024
@@ -107,6 +109,7 @@ class BtdModCatalogRepository {
         val standardMods = loadRepositoryEntries(standard.repositories, policy)
         val monoMods = if (monoRepos.isEmpty()) emptyList() else loadMonoRepositoryEntries(monoRepos, policy)
         val allMods = (standardMods + monoMods)
+            .filterNot { isBeforeGameVersion40(it.worksOnVersion) }
             .filter { !policy.forceVerifiedOnly || it.verified }
             .distinctBy { it.identifier.lowercase(Locale.ROOT) }
             .sortedWith(compareByDescending<BtdModCatalogEntry> { it.verified }.thenByDescending { it.stars }.thenBy { it.name.lowercase(Locale.ROOT) })
@@ -290,6 +293,16 @@ class BtdModCatalogRepository {
             repositoryUrl = repository.optString("html_url", "https://github.com/$owner/$name")
         )
         return entry
+    }
+
+    private fun isBeforeGameVersion40(worksOnVersion: String): Boolean {
+        val major = GAME_VERSION_MAJOR_REGEX
+            .find(worksOnVersion)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+            ?: return false
+        return major < MIN_GAME_VERSION_MAJOR
     }
 
     private fun searchRepositories(topic: String, page: Int, perPage: Int): RepoPage {

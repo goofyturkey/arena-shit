@@ -173,7 +173,7 @@ fun ModsScreen(
                         }
                     }
                     Text(
-                        "Searches GitHub repositories tagged btd6-mod and btd6-mods, then reads ModHelperData and ModHelperMods.json. No separate catalog API exists. Search filters loaded entries; use Load more to extend results.",
+                        "Searches GitHub repositories tagged btd6-mod and btd6-mods, then reads ModHelperData and ModHelperMods.json. No separate catalog API exists. Entries targeting BTD6 versions before 40 are hidden; search filters loaded results, so use Load more to extend them.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )

@@ -37,6 +37,7 @@ import com.dartloader.launcher.nativebridge.NativeBridge
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Geode-style host activity running in the isolated `:game` process.
@@ -75,11 +76,26 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var attachAttempts = 0
     private var unityHandlerMessageTracing = false
+    private var unityMainLooperMessageTracing = false
+    private var unityMainLooper: Looper? = null
+    private val unityMainMessageCount = AtomicInteger()
+    @Volatile private var lastUnityMainDispatchLine: String? = null
     private val unityHandlerMessagePrinter = Printer { line ->
         if (line.startsWith(">>>>> Dispatching to") && line.contains("com.unity3d.player.")) {
             val message = "Main looper: $line"
             Log.d(TAG, message)
             if (::sentinel.isInitialized) sentinel.appendSessionLog("DEBUG", "UnityMessage", message)
+        }
+    }
+    private val unityMainLooperMessagePrinter = Printer { line ->
+        if (line.startsWith(">>>>> Dispatching to") && line.contains("com.unity3d.player.")) {
+            lastUnityMainDispatchLine = line
+            val count = unityMainMessageCount.incrementAndGet()
+            if (count <= 32 || count % 60 == 0) {
+                val message = "UnityMain looper #$count: $line"
+                Log.d(TAG, message)
+                if (::sentinel.isInitialized) sentinel.appendSessionLog("DEBUG", "UnityMainMessage", message)
+            }
         }
     }
 
@@ -256,6 +272,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         }
 
         val instance = instantiateUnityPlayer(cls, this)
+        startUnityMainLooperTracing(instance)
         val unityActivityField = cls.getField("currentActivity")
         check(
             Modifier.isStatic(unityActivityField.modifiers) &&
@@ -565,10 +582,91 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         )
     }
 
+    private fun startUnityMainLooperTracing(instance: Any) {
+        if (!BuildConfig.DEBUG || unityMainLooperMessageTracing) return
+        try {
+            val unityThread = findUnityThread(instance)
+            if (unityThread == null) {
+                sentinel.appendSessionLog("WARN", "UnityMainMessage", "Could not locate Unity's message-loop thread")
+                return
+            }
+            val handler = findThreadHandler(unityThread)
+            if (handler == null) {
+                sentinel.appendSessionLog(
+                    "WARN",
+                    "UnityMainMessage",
+                    "Could not locate a Handler on Unity thread ${unityThread.name}"
+                )
+                return
+            }
+            val looper = handler.looper
+            if (looper === Looper.getMainLooper()) {
+                sentinel.appendSessionLog(
+                    "INFO",
+                    "UnityMainMessage",
+                    "Unity Handler uses the Android main looper; existing trace covers it"
+                )
+                return
+            }
+            unityMainLooper = looper
+            looper.setMessageLogging(unityMainLooperMessagePrinter)
+            unityMainLooperMessageTracing = true
+            sentinel.appendSessionLog(
+                "INFO",
+                "UnityMainMessage",
+                "Tracing sampled Unity Handler dispatches on ${unityThread.name} (first 32, then every 60)"
+            )
+        } catch (error: Exception) {
+            sentinel.appendSessionLog(
+                "WARN",
+                "UnityMainMessage",
+                "Could not attach Unity Handler trace: ${error.javaClass.simpleName}: ${error.message}"
+            )
+        }
+    }
+
+    private fun findUnityThread(instance: Any): Thread? {
+        var owner: Class<*>? = instance.javaClass
+        while (owner != null) {
+            for (field in owner.declaredFields) {
+                if (!Thread::class.java.isAssignableFrom(field.type)) continue
+                val thread = runCatching {
+                    field.isAccessible = true
+                    field.get(instance) as? Thread
+                }.getOrNull() ?: continue
+                if (thread.name.contains("Unity", ignoreCase = true)) return thread
+            }
+            owner = owner.superclass
+        }
+        return null
+    }
+
+    private fun findThreadHandler(thread: Thread): Handler? {
+        var owner: Class<*>? = thread.javaClass
+        while (owner != null) {
+            for (field in owner.declaredFields) {
+                if (!Handler::class.java.isAssignableFrom(field.type)) continue
+                val handler = runCatching {
+                    field.isAccessible = true
+                    field.get(thread) as? Handler
+                }.getOrNull() ?: continue
+                return handler
+            }
+            owner = owner.superclass
+        }
+        return null
+    }
+
     private fun stopUnityHandlerMessageTracing() {
-        if (!unityHandlerMessageTracing) return
-        Looper.getMainLooper().setMessageLogging(null)
-        unityHandlerMessageTracing = false
+        if (unityHandlerMessageTracing) {
+            Looper.getMainLooper().setMessageLogging(null)
+            unityHandlerMessageTracing = false
+        }
+        if (unityMainLooperMessageTracing) {
+            unityMainLooper?.setMessageLogging(null)
+            unityMainLooper = null
+            unityMainLooperMessageTracing = false
+        }
     }
 
     private fun logLifecycleEvent(event: String) {
@@ -584,7 +682,12 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
             .take(8)
             .joinToString(" <- ") { "${it.className}.${it.methodName}:${it.lineNumber}" }
             .ifBlank { "caller unavailable" }
-        val message = "$method requested; caller=$caller"
+        val threadName = Thread.currentThread().name
+        val unityDispatch = lastUnityMainDispatchLine
+            ?.takeIf { threadName.contains("Unity", ignoreCase = true) }
+            ?.let { "; UnityMainDispatch=$it" }
+            .orEmpty()
+        val message = "$method requested; thread=$threadName; caller=$caller$unityDispatch"
         Log.i(TAG, message)
         if (::sentinel.isInitialized) sentinel.appendSessionLog("INFO", "FinishRequest", message)
     }

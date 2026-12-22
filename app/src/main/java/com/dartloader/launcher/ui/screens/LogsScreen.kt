@@ -6,13 +6,13 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -30,6 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -38,6 +39,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dartloader.launcher.ui.LauncherUiState
@@ -65,30 +68,34 @@ fun LogsScreen(
     var selectedTab by rememberSaveable { mutableStateOf(0) }
     val context = LocalContext.current
     val crash = state.lastCrashReport
-    val appLogLines = buildList {
-        state.sessionLogLines.forEach(::add)
-        state.runtimeStatus.logs.forEach { log ->
-            add("[#${log.seq}][${log.level}][${log.tag}] ${log.message}")
+    val appLogLines = remember(state.sessionLogLines, state.runtimeStatus.logs) {
+        buildList {
+            state.sessionLogLines.forEach(::add)
+            state.runtimeStatus.logs.forEach { log ->
+                add("[#${log.seq}][${log.level}][${log.tag}] ${log.message}")
+            }
         }
     }
-    val appCopyText = buildString {
-        if (!crash.isNullOrBlank()) {
-            appendLine("===== Last Crash Report =====")
-            appendLine(crash.trimEnd())
-        }
-        if (appLogLines.isNotEmpty()) {
-            appendLine("===== App / Native Runtime Log =====")
-            append(appLogLines.joinToString("\n"))
-        }
-    }.trim()
-    val logcatCopyText = state.logcatLines.joinToString("\n")
+    val appCopyText = remember(crash, appLogLines) {
+        buildString {
+            if (!crash.isNullOrBlank()) {
+                appendLine("===== Last Crash Report =====")
+                appendLine(crash.trimEnd())
+            }
+            if (appLogLines.isNotEmpty()) {
+                appendLine("===== App / Native Runtime Log =====")
+                append(appLogLines.joinToString("\n"))
+            }
+        }.trim()
+    }
+    val logcatCopyText = remember(state.logcatLines) { state.logcatLines.joinToString("\n") }
     val copyText = if (selectedTab == 0) appCopyText else logcatCopyText
     val copiedLabel = if (selectedTab == 0) "App log" else "Logcat"
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         item {
             Row(
@@ -153,7 +160,7 @@ fun LogsScreen(
             DartCard {
                 Text("Capture a Unity finish trace", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "Install a debug tracing build, launch Bloons TD 6, and reproduce the exit once. Then open Logs & Diagnostics → Logcat → Refresh → Copy. Include the nearest UnityMessage dispatch line, any FinishRequest entry, and nearby lifecycle lines.",
+                    "Launch Bloons TD 6 and reproduce the exit once. Then open Logs & Diagnostics → Logcat → Refresh → Copy. Include the Unity AndroidJavaException stack, UnityMainMessage samples, nearby lifecycle lines, and the FinishRequest thread/caller/UnityMainDispatch.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
@@ -207,27 +214,14 @@ fun LogsScreen(
                 item {
                     DartCard {
                         Text("App / Native Runtime Log", style = MaterialTheme.typography.titleSmall, color = TextSecondary)
-                        SelectionContainer {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(ObsidianBg)
-                                    .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                appLogLines.forEach { line ->
-                                    Text(
-                                        text = line,
-                                        color = logLineColor(line),
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 11.sp,
-                                        lineHeight = 15.sp
-                                    )
-                                }
-                            }
-                        }
+                        Text("Use Copy above to copy the full log.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                     }
+                }
+                itemsIndexed(
+                    items = appLogLines,
+                    key = { index, line -> "app-log-$index-${line.hashCode()}" }
+                ) { _, line ->
+                    LogLineItem(line = line, fontSize = 11.sp, lineHeight = 15.sp)
                 }
             }
         } else {
@@ -275,33 +269,37 @@ fun LogsScreen(
                         body = "Launch the game, return here after a crash, then tap Refresh."
                     )
                 }
-                else -> item {
-                    DartCard {
-                        SelectionContainer {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(ObsidianBg)
-                                    .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                state.logcatLines.forEach { line ->
-                                    Text(
-                                        text = line,
-                                        color = logLineColor(line),
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 10.sp,
-                                        lineHeight = 14.sp
-                                    )
-                                }
-                            }
-                        }
-                    }
+                else -> itemsIndexed(
+                    items = state.logcatLines,
+                    key = { index, line -> "logcat-$index-${line.hashCode()}" }
+                ) { _, line ->
+                    LogLineItem(line = line, fontSize = 10.sp, lineHeight = 14.sp)
                 }
             }
         }
     }
+}
+
+@Composable
+private fun LogLineItem(
+    line: String,
+    fontSize: TextUnit,
+    lineHeight: TextUnit
+) {
+    Text(
+        text = line,
+        color = logLineColor(line),
+        fontFamily = FontFamily.Monospace,
+        fontSize = fontSize,
+        lineHeight = lineHeight,
+        maxLines = 5,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(ObsidianBg)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    )
 }
 
 private fun copyLogsToClipboard(context: Context, label: String, text: String) {
