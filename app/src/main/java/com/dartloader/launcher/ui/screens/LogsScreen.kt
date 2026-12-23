@@ -158,9 +158,9 @@ fun LogsScreen(
 
         item {
             DartCard {
-                Text("Capture a Unity finish trace", style = MaterialTheme.typography.titleSmall)
+                Text("Capture a Unity startup/exit trace", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "Launch Bloons TD 6 and reproduce the exit once. Then open Logs & Diagnostics → Logcat → Refresh → Copy. Include the Unity AndroidJavaException stack, UnityMainMessage samples, nearby lifecycle lines, and the FinishRequest thread/caller/UnityMainDispatch.",
+                    "Reproduce the loading stall or exit, then open Logs & Diagnostics → Logcat → Refresh → Copy. Include GameManifest, UnityMainMessage, any Unity AndroidJavaException, and nearby Lifecycle or FinishRequest entries.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )

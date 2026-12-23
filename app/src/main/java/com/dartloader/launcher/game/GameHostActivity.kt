@@ -5,11 +5,13 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.content.res.AssetManager
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Color
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -145,6 +147,47 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun logGameManifest(packageName: String) {
+        try {
+            val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getApplicationInfo(
+                    packageName,
+                    PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong())
+                )
+            } else {
+                packageManager.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
+            }
+            val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_ACTIVITIES.toLong())
+                )
+            } else {
+                packageManager.getPackageInfo(packageName, PackageManager.GET_ACTIVITIES)
+            }
+            val appClass = appInfo.className?.takeIf { it.isNotBlank() } ?: "<default Application>"
+            val metadataKeys = appInfo.metaData?.keySet()?.sorted()?.take(32).orEmpty()
+            val activities = packageInfo.activities
+                ?.take(16)
+                ?.joinToString { "${it.name}[enabled=${it.enabled},exported=${it.exported}]" }
+                .orEmpty()
+            sentinel.appendSessionLog(
+                "INFO",
+                "GameManifest",
+                "declaredApplication=$appClass; metadataKeys=$metadataKeys; " +
+                    "activities=[$activities]; hostApplication=${application.javaClass.name}; " +
+                    "gameApplicationLifecycle=not-invoked-by-host"
+            )
+        } catch (error: Exception) {
+            sentinel.appendSessionLog(
+                "WARN",
+                "GameManifest",
+                "Could not inspect installed manifest components: ${error.javaClass.simpleName}: ${error.message}"
+            )
+        }
+    }
+
     private fun bootGame(pkgName: String, safeMode: Boolean, emitAotElf: Boolean, prefs: PreferencesStore) {
         if (!NativeBridge.ensureLoaded()) {
             error("Could not load libdartloader.so: ${NativeBridge.loadError}")
@@ -154,6 +197,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
 
         val game = GamePackageLocator.locate(this, pkgName, hostAbi)
             ?: error("Package '$pkgName' is not installed. Install Bloons TD 6 or pick a variant in Settings.")
+        logGameManifest(game.packageName)
 
         if (hostAbi !in game.availableAbis && game.availableAbis.isNotEmpty()) {
             error(
