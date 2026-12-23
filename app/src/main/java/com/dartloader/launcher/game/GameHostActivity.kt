@@ -613,6 +613,103 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         invokeIfPresent(unityClass, unityPlayer, "newIntent", arrayOf(Intent::class.java), arrayOf(intent))
     }
 
+    private fun recordActivityLaunch(api: String, intent: Intent, requestCode: Int? = null) {
+        if (!::sentinel.isInitialized) return
+        val target = intent.component?.flattenToShortString() ?: intent.`package` ?: "<implicit>"
+        val action = intent.action?.let { "; action=$it" }.orEmpty()
+        val request = requestCode?.let { "; requestCode=$it" }.orEmpty()
+        sentinel.appendSessionLog("INFO", "ActivityLaunch", "$api; target=$target$action$request")
+    }
+
+    private fun recordActivityLaunchFailure(api: String, intent: Intent, error: Exception) {
+        if (!::sentinel.isInitialized) return
+        val target = intent.component?.flattenToShortString() ?: intent.`package` ?: "<implicit>"
+        sentinel.appendSessionLog(
+            "ERROR",
+            "ActivityLaunch",
+            "$api failed; target=$target; ${error.javaClass.simpleName}: ${error.message}"
+        )
+    }
+
+    override fun startActivity(intent: Intent) {
+        recordActivityLaunch("startActivity", intent)
+        try {
+            super.startActivity(intent)
+        } catch (error: Exception) {
+            recordActivityLaunchFailure("startActivity", intent, error)
+            throw error
+        }
+    }
+
+    override fun startActivity(intent: Intent, options: Bundle?) {
+        recordActivityLaunch("startActivity", intent)
+        try {
+            super.startActivity(intent, options)
+        } catch (error: Exception) {
+            recordActivityLaunchFailure("startActivity", intent, error)
+            throw error
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun startActivityForResult(intent: Intent, requestCode: Int) {
+        recordActivityLaunch("startActivityForResult", intent, requestCode)
+        try {
+            super.startActivityForResult(intent, requestCode)
+        } catch (error: Exception) {
+            recordActivityLaunchFailure("startActivityForResult", intent, error)
+            throw error
+        }
+    }
+
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        recordActivityLaunch("startActivityForResult", intent, requestCode)
+        try {
+            super.startActivityForResult(intent, requestCode, options)
+        } catch (error: Exception) {
+            recordActivityLaunchFailure("startActivityForResult", intent, error)
+            throw error
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        sentinel.appendSessionLog(
+            "INFO",
+            "ActivityResult",
+            "requestCode=$requestCode; resultCode=$resultCode; action=${data?.action}"
+        )
+        invokeIfPresent(
+            unityClass,
+            unityPlayer,
+            "onActivityResult",
+            arrayOf(Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!, Intent::class.java),
+            arrayOf(requestCode, resultCode, data)
+        )
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        sentinel.appendSessionLog(
+            "INFO",
+            "ActivityResult",
+            "permission requestCode=$requestCode; permissions=${permissions.joinToString()}; results=${grantResults.joinToString()}"
+        )
+        invokeIfPresent(
+            unityClass,
+            unityPlayer,
+            "onRequestPermissionsResult",
+            arrayOf(Int::class.javaPrimitiveType!!, emptyArray<String>().javaClass, IntArray::class.java),
+            arrayOf(requestCode, permissions, grantResults)
+        )
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
     private fun startUnityHandlerMessageTracing() {
         if (!BuildConfig.DEBUG || unityHandlerMessageTracing) return
         // GameHostActivity runs in its own process. Filter the main looper printer to Unity's
