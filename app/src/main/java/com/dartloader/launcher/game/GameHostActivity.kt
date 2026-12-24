@@ -188,6 +188,75 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         }
     }
 
+    /** Inspect the manifest Application class shape without initializing it or invoking game code. */
+    private fun logGameApplicationShape(env: GameEnvironment) {
+        val className = env.gameAppInfo.className?.takeIf { it.isNotBlank() }
+        if (className == null) {
+            sentinel.appendSessionLog(
+                "INFO",
+                "GameApplicationProbe",
+                "declaredApplication=<default Application>; no custom class to inspect; lifecycle=not-invoked-by-host"
+            )
+            return
+        }
+
+        try {
+            val appClass = Class.forName(className, false, env.gameClassLoader)
+            val isApplicationSubclass = Application::class.java.isAssignableFrom(appClass)
+            val hierarchy = mutableListOf<String>()
+            val callbacks = mutableListOf<String>()
+            var current: Class<*>? = appClass
+            while (current != null) {
+                hierarchy += current.name
+                if (current != Application::class.java && Application::class.java.isAssignableFrom(current)) {
+                    val owner = current.name
+                    if (hasDeclaredMethod(current, "attachBaseContext", Context::class.java)) {
+                        callbacks += "$owner.attachBaseContext"
+                    }
+                    if (hasDeclaredMethod(current, "onCreate")) callbacks += "$owner.onCreate"
+                    if (hasDeclaredMethod(current, "onTerminate")) callbacks += "$owner.onTerminate"
+                    if (hasDeclaredMethod(current, "onConfigurationChanged", Configuration::class.java)) {
+                        callbacks += "$owner.onConfigurationChanged"
+                    }
+                    if (hasDeclaredMethod(current, "onLowMemory")) callbacks += "$owner.onLowMemory"
+                    if (hasDeclaredMethod(current, "onTrimMemory", Int::class.javaPrimitiveType!!)) {
+                        callbacks += "$owner.onTrimMemory"
+                    }
+                }
+                if (current == Application::class.java) break
+                current = current.superclass
+            }
+            sentinel.appendSessionLog(
+                "INFO",
+                "GameApplicationProbe",
+                "class=${appClass.name}; applicationSubclass=$isApplicationSubclass; " +
+                    "hierarchy=${hierarchy.joinToString(" -> ")}; " +
+                    "declaredLifecycleOverrides=${callbacks.ifEmpty { listOf("<none>") }}; " +
+                    "inspection=without-class-initialization; lifecycle=not-invoked-by-host"
+            )
+        } catch (error: Exception) {
+            sentinel.appendSessionLog(
+                "WARN",
+                "GameApplicationProbe",
+                "Could not inspect $className without initialization: ${error.javaClass.simpleName}: ${error.message}"
+            )
+        } catch (error: LinkageError) {
+            sentinel.appendSessionLog(
+                "WARN",
+                "GameApplicationProbe",
+                "Could not link $className for non-initializing inspection: ${error.javaClass.simpleName}: ${error.message}"
+            )
+        }
+    }
+
+    private fun hasDeclaredMethod(owner: Class<*>, name: String, vararg parameterTypes: Class<*>): Boolean =
+        try {
+            owner.getDeclaredMethod(name, *parameterTypes)
+            true
+        } catch (_: NoSuchMethodException) {
+            false
+        }
+
     private fun bootGame(pkgName: String, safeMode: Boolean, emitAotElf: Boolean, prefs: PreferencesStore) {
         if (!NativeBridge.ensureLoaded()) {
             error("Could not load libdartloader.so: ${NativeBridge.loadError}")
@@ -251,6 +320,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         logStep("Mounting BTD6 APK resources & DEX...")
         val env = GameEnvironmentBuilder.build(this, game, libs)
         gameEnv = env
+        logGameApplicationShape(env)
         logStep("Registered UnityPlayer.currentActivity in the system ClassLoader for native-thread JNI lookups")
         if (libMain != null) {
             try {
