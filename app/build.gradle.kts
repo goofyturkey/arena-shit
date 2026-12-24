@@ -4,6 +4,18 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val buildRevision = providers.environmentVariable("GITHUB_SHA").orNull
+    ?.takeIf { it.matches(Regex("[0-9a-fA-F]{7,40}")) }
+    ?.take(12)
+    ?: runCatching {
+        val process = ProcessBuilder("git", "rev-parse", "--short=12", "HEAD")
+            .directory(rootProject.projectDir)
+            .redirectErrorStream(true)
+            .start()
+        val output = process.inputStream.bufferedReader().use { it.readText().trim() }
+        if (process.waitFor() == 0 && output.matches(Regex("[0-9a-fA-F]{7,12}"))) output else "unknown"
+    }.getOrDefault("unknown")
+
 android {
     namespace = "com.dartloader.launcher"
     compileSdk = 35
@@ -15,6 +27,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("String", "BUILD_REVISION", "\"$buildRevision\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

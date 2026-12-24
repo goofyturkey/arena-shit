@@ -193,7 +193,10 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
             error("Could not load libdartloader.so: ${NativeBridge.loadError}")
         }
         val hostAbi = NativeBridge.hostAbi()
-        logStep("Runtime v${NativeBridge.version()} active ($hostAbi)")
+        logStep(
+            "DartLoader ${BuildConfig.VERSION_NAME} (${BuildConfig.BUILD_TYPE}, " +
+                "${BuildConfig.BUILD_REVISION}); runtime v${NativeBridge.version()} active ($hostAbi)"
+        )
 
         val game = GamePackageLocator.locate(this, pkgName, hostAbi)
             ?: error("Package '$pkgName' is not installed. Install Bloons TD 6 or pick a variant in Settings.")
@@ -610,6 +613,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        logLifecycleEvent("onNewIntent(action=${intent.action})")
         invokeIfPresent(unityClass, unityPlayer, "newIntent", arrayOf(Intent::class.java), arrayOf(intent))
     }
 
@@ -812,7 +816,8 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
 
     private fun logLifecycleEvent(event: String) {
         val message = "$event: finishing=$isFinishing, " +
-            "changingConfigurations=$isChangingConfigurations, unityHosted=${unityPlayer != null}"
+            "changingConfigurations=$isChangingConfigurations, unityHosted=${unityPlayer != null}, " +
+            "taskId=$taskId, isTaskRoot=$isTaskRoot"
         Log.i(TAG, message)
         sentinel.appendSessionLog("INFO", "Lifecycle", message)
     }
@@ -857,6 +862,21 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
     override fun onBackPressed() {
         logLifecycleEvent("onBackPressed")
         super.onBackPressed()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        logLifecycleEvent("onStart")
+    }
+
+    override fun onRestart() {
+        super.onRestart()
+        logLifecycleEvent("onRestart")
+    }
+
+    override fun onUserLeaveHint() {
+        logLifecycleEvent("onUserLeaveHint")
+        super.onUserLeaveHint()
     }
 
     override fun onResume() {
