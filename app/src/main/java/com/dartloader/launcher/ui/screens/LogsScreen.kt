@@ -160,7 +160,7 @@ fun LogsScreen(
             DartCard {
                 Text("Capture a Unity startup/exit trace", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "Reproduce the loading stall or exit, then open Logs & Diagnostics → Logcat → Refresh → Copy. Include the first GameHost line (DartLoader build revision), GameManifest, GameApplicationProbe, ActivityLaunch/ActivityResult, UnityMainMessage, any Unity AndroidJavaException, and Lifecycle entries—especially onUserLeaveHint, onPause, onStop, and onRestart—or FinishRequest entries.",
+                    "Reproduce the loading stall or exit, then open Logs & Diagnostics → Logcat → Refresh → Copy. Include the first GameHost line (DartLoader build revision), GameManifest, GameManifestComponents, GameApplicationProbe, ActivityLaunch/ActivityResult, UnityMainMessage, any Unity AndroidJavaException, and Lifecycle entries—especially onUserLeaveHint, onPause, onStop, and onRestart—or FinishRequest entries.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )

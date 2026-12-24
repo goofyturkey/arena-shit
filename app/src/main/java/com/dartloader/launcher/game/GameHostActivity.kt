@@ -158,18 +158,35 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
             } else {
                 packageManager.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
             }
+            val manifestFlags = PackageManager.GET_ACTIVITIES or PackageManager.GET_PROVIDERS or
+                PackageManager.GET_SERVICES or PackageManager.GET_RECEIVERS
             val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 packageManager.getPackageInfo(
                     packageName,
-                    PackageManager.PackageInfoFlags.of(PackageManager.GET_ACTIVITIES.toLong())
+                    PackageManager.PackageInfoFlags.of(manifestFlags.toLong())
                 )
             } else {
-                packageManager.getPackageInfo(packageName, PackageManager.GET_ACTIVITIES)
+                packageManager.getPackageInfo(packageName, manifestFlags)
             }
             val appClass = appInfo.className?.takeIf { it.isNotBlank() } ?: "<default Application>"
             val metadataKeys = appInfo.metaData?.keySet()?.sorted()?.take(32).orEmpty()
             val activities = packageInfo.activities
                 ?.take(16)
+                ?.joinToString { "${it.name}[enabled=${it.enabled},exported=${it.exported}]" }
+                .orEmpty()
+            val providers = packageInfo.providers
+                ?.take(24)
+                ?.joinToString {
+                    "${it.name}[enabled=${it.enabled},exported=${it.exported}," +
+                        "authority=${it.authority},initOrder=${it.initOrder}]"
+                }
+                .orEmpty()
+            val services = packageInfo.services
+                ?.take(24)
+                ?.joinToString { "${it.name}[enabled=${it.enabled},exported=${it.exported}]" }
+                .orEmpty()
+            val receivers = packageInfo.receivers
+                ?.take(24)
                 ?.joinToString { "${it.name}[enabled=${it.enabled},exported=${it.exported}]" }
                 .orEmpty()
             sentinel.appendSessionLog(
@@ -178,6 +195,11 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
                 "declaredApplication=$appClass; metadataKeys=$metadataKeys; " +
                     "activities=[$activities]; hostApplication=${application.javaClass.name}; " +
                     "gameApplicationLifecycle=not-invoked-by-host"
+            )
+            sentinel.appendSessionLog(
+                "INFO",
+                "GameManifestComponents",
+                "providers=[$providers]; services=[$services]; receivers=[$receivers]"
             )
         } catch (error: Exception) {
             sentinel.appendSessionLog(
