@@ -13,6 +13,7 @@ import com.dartloader.launcher.data.InstalledMod
 import com.dartloader.launcher.data.LauncherSettings
 import com.dartloader.launcher.data.LogcatReader
 import com.dartloader.launcher.data.ModRepository
+import com.dartloader.launcher.data.ModStorage
 import com.dartloader.launcher.data.PreferencesStore
 import com.dartloader.launcher.data.RuntimeStatus
 import com.dartloader.launcher.data.TargetArch
@@ -21,6 +22,7 @@ import com.dartloader.launcher.game.GamePackageLocator
 import com.dartloader.launcher.nativebridge.NativeBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -81,6 +83,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = ModRepository(application, prefs)
     private val catalog = BtdModCatalogRepository()
     private val sentinel = CrashSentinel(application)
+    private var helperSetupJob: Job? = null
 
     private val _uiState = MutableStateFlow(LauncherUiState())
     val uiState: StateFlow<LauncherUiState> = _uiState.asStateFlow()
@@ -189,6 +192,90 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "Download failed: ${detail.ifBlank { "unknown error" }}"
                 }
                 _uiState.update { it.copy(catalogDownloadingId = null, bannerMessage = message) }
+            }
+        }
+    }
+
+    /** Check the real permission result before setting up the helper in the shared Mods folder. */
+    fun onModStoragePermissionResult() {
+        val context = getApplication<Application>()
+        if (!ModStorage.hasSharedStorageAccess(context)) {
+            refreshAll()
+            return
+        }
+        if (helperSetupJob?.isActive == true) return
+
+        helperSetupJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val settings = prefs.load()
+                val packageName = settings.activePackageName
+                if (packageName.isBlank()) {
+                    _uiState.update {
+                        it.copy(bannerMessage = "Select an active game package before setting up BTD Mod Helper.")
+                    }
+                    return@launch
+                }
+
+                val game = GamePackageLocator.locate(context, packageName, _uiState.value.hostAbi)
+                repo.selectGame(game, packageName)
+                val storage = repo.storageLocation()
+                if (!storage.usingSharedStorage) {
+                    _uiState.update {
+                        it.copy(
+                            bannerMessage = "Shared storage is not writable, so BTD Mod Helper was not downloaded. " +
+                                "The launcher is still using its private Mods folder."
+                        )
+                    }
+                    return@launch
+                }
+
+                if (repo.findBtdModHelper() != null) {
+                    _uiState.update {
+                        it.copy(
+                            bannerMessage = "BTD Mod Helper is already in ${storage.modsDirectory.absolutePath}; " +
+                                "no download was needed."
+                        )
+                    }
+                    return@launch
+                }
+
+                _uiState.update {
+                    it.copy(bannerMessage = "BTD Mod Helper is missing. Checking the latest GitHub release…")
+                }
+                val download = catalog.downloadLatestBtdModHelper()
+                check(ModStorage.hasSharedStorageAccess(context)) {
+                    "Shared storage permission was revoked before BTD Mod Helper could be installed"
+                }
+                check(prefs.load().activePackageName == packageName) {
+                    "The active game changed before BTD Mod Helper could be installed"
+                }
+                val currentStorage = repo.storageLocation()
+                check(currentStorage.usingSharedStorage &&
+                    currentStorage.modsDirectory.absolutePath == storage.modsDirectory.absolutePath) {
+                    "The active shared Mods folder changed before BTD Mod Helper could be installed"
+                }
+                val installed = repo.installBtdModHelperIfMissing(download).getOrThrow()
+                val message = if (installed == null) {
+                    "BTD Mod Helper appeared while the latest release was downloading; the existing copy was kept."
+                } else {
+                    "Installed ${installed.fileName} from the latest GitHub release to ${storage.modsDirectory.absolutePath}."
+                }
+                _uiState.update { it.copy(bannerMessage = message) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val detail = error.message.orEmpty()
+                val message = if (detail.contains("rate limit", ignoreCase = true) ||
+                    detail.contains("HTTP 403", ignoreCase = true) ||
+                    detail.contains("HTTP 429", ignoreCase = true)) {
+                    "GitHub rate-limited or refused the BTD Mod Helper setup request. $detail"
+                } else {
+                    "Automatic BTD Mod Helper setup failed: ${detail.ifBlank { "unknown error" }}"
+                }
+                _uiState.update { it.copy(bannerMessage = message) }
+            } finally {
+                helperSetupJob = null
+                refreshAll()
             }
         }
     }

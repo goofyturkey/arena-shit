@@ -26,10 +26,10 @@ class MainActivity : ComponentActivity() {
     private val crashSentinel by lazy { CrashSentinel(applicationContext) }
     private val allFilesAccessLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) { viewModel.refreshAll() }
+    ) { viewModel.onModStoragePermissionResult() }
     private val legacyStoragePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { viewModel.refreshAll() }
+    ) { viewModel.onModStoragePermissionResult() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

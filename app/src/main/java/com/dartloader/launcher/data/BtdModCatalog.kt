@@ -19,6 +19,8 @@ import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.zip.ZipInputStream
 
+internal const val BTD_MOD_HELPER_DLL_NAME = "Btd6ModHelper.dll"
+
 /** A mod entry using the same GitHub topic and ModHelperData conventions as the BTD Mod Helper browser. */
 data class BtdModCatalogEntry(
     val identifier: String,
@@ -121,6 +123,26 @@ class BtdModCatalogRepository {
             totalRepositories = standard.totalCount,
             forceVerifiedOnly = policy.forceVerifiedOnly
         )
+    }
+
+    /** Resolve the moving latest release, then fetch only its official BTD6 helper DLL asset. */
+    suspend fun downloadLatestBtdModHelper(): BtdModDownload = withContext(Dispatchers.IO) {
+        val release = getJson("$API_ROOT/repos/$MOD_HELPER_OWNER/$MOD_HELPER_REPO/releases/latest")
+        val assets = release.optJSONArray("assets") ?: JSONArray()
+        val helperAsset = (0 until assets.length())
+            .mapNotNull { assets.optJSONObject(it) }
+            .firstOrNull { it.optString("name").equals(BTD_MOD_HELPER_DLL_NAME, ignoreCase = true) }
+            ?: error("Latest BTD Mod Helper release does not publish $BTD_MOD_HELPER_DLL_NAME")
+        val assetUrl = helperAsset.optString("browser_download_url")
+            .takeIf { it.startsWith("https://github.com/", ignoreCase = true) }
+            ?: error("GitHub returned an invalid BTD Mod Helper release asset URL")
+        val bytes = getBytes(assetUrl, MAX_DLL_BYTES)
+        val downloaded = unpackDownloadedAsset(
+            BTD_MOD_HELPER_DLL_NAME,
+            bytes,
+            BTD_MOD_HELPER_DLL_NAME
+        )
+        BtdModDownload(downloaded.fileName, downloaded.bytes)
     }
 
     suspend fun download(entry: BtdModCatalogEntry): BtdModDownload = withContext(Dispatchers.IO) {

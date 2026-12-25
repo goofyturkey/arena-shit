@@ -35,6 +35,11 @@ class ModRepository(
     fun storageLocation(): ModStorageLocation = currentStorageLocation()
 
     @Synchronized
+    fun findBtdModHelper(): File? = modsDir.listFiles()?.firstOrNull { file ->
+        file.isFile && file.name.equals(BTD_MOD_HELPER_DLL_NAME, ignoreCase = true)
+    }
+
+    @Synchronized
     private fun currentStorageLocation(): ModStorageLocation {
         var location = ModStorage.location(context, activePackageName, activeVersionName)
         try {
@@ -220,6 +225,19 @@ class ModRepository(
             )
         } finally {
             temporary.delete()
+        }
+    }
+
+    /** Keep the automatic helper setup idempotent if a copy appears while GitHub is queried. */
+    @Synchronized
+    fun installBtdModHelperIfMissing(download: BtdModDownload): Result<InstalledMod?> = runCatching {
+        require(download.fileName.equals(BTD_MOD_HELPER_DLL_NAME, ignoreCase = true)) {
+            "Unexpected BTD Mod Helper release asset: ${download.fileName}"
+        }
+        if (findBtdModHelper() != null) {
+            null
+        } else {
+            importDownloadedMod(download.fileName, download.bytes).getOrThrow()
         }
     }
 

@@ -170,7 +170,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
                 packageManager.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
             }
             val manifestFlags = PackageManager.GET_ACTIVITIES or PackageManager.GET_PROVIDERS or
-                PackageManager.GET_SERVICES or PackageManager.GET_RECEIVERS
+                PackageManager.GET_SERVICES or PackageManager.GET_RECEIVERS or PackageManager.GET_META_DATA
             val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 packageManager.getPackageInfo(
                     packageName,
