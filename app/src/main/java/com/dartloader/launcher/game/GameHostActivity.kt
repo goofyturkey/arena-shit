@@ -147,6 +147,17 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         }
     }
 
+    private fun logDiagnostic(level: String, category: String, message: String) {
+        if (::sentinel.isInitialized) sentinel.appendSessionLog(level, category, message)
+        val line = "[$category] $message"
+        when (level) {
+            "ERROR" -> Log.e(TAG, line)
+            "WARN" -> Log.w(TAG, line)
+            "DEBUG" -> Log.d(TAG, line)
+            else -> Log.i(TAG, line)
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun logGameManifest(packageName: String) {
         try {
@@ -193,20 +204,20 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
                 ?.take(24)
                 ?.joinToString { "${it.name}[enabled=${it.enabled},exported=${it.exported}]" }
                 .orEmpty()
-            sentinel.appendSessionLog(
+            logDiagnostic(
                 "INFO",
                 "GameManifest",
                 "declaredApplication=$appClass; metadataKeys=$metadataKeys; " +
                     "activities=[$activities]; hostApplication=${application.javaClass.name}; " +
                     "gameApplicationLifecycle=not-invoked-by-host"
             )
-            sentinel.appendSessionLog(
+            logDiagnostic(
                 "INFO",
                 "GameManifestComponents",
                 "providers=[$providers]; services=[$services]; receivers=[$receivers]"
             )
         } catch (error: Exception) {
-            sentinel.appendSessionLog(
+            logDiagnostic(
                 "WARN",
                 "GameManifest",
                 "Could not inspect installed manifest components: ${error.javaClass.simpleName}: ${error.message}"
@@ -218,7 +229,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
     private fun logGameApplicationShape(env: GameEnvironment) {
         val className = env.gameAppInfo.className?.takeIf { it.isNotBlank() }
         if (className == null) {
-            sentinel.appendSessionLog(
+            logDiagnostic(
                 "INFO",
                 "GameApplicationProbe",
                 "declaredApplication=<default Application>; no custom class to inspect; lifecycle=not-invoked-by-host"
@@ -252,7 +263,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
                 if (current == Application::class.java) break
                 current = current.superclass
             }
-            sentinel.appendSessionLog(
+            logDiagnostic(
                 "INFO",
                 "GameApplicationProbe",
                 "class=${appClass.name}; applicationSubclass=$isApplicationSubclass; " +
@@ -261,13 +272,13 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
                     "inspection=without-class-initialization; lifecycle=not-invoked-by-host"
             )
         } catch (error: Exception) {
-            sentinel.appendSessionLog(
+            logDiagnostic(
                 "WARN",
                 "GameApplicationProbe",
                 "Could not inspect $className without initialization: ${error.javaClass.simpleName}: ${error.message}"
             )
         } catch (error: LinkageError) {
-            sentinel.appendSessionLog(
+            logDiagnostic(
                 "WARN",
                 "GameApplicationProbe",
                 "Could not link $className for non-initializing inspection: ${error.javaClass.simpleName}: ${error.message}"
@@ -526,11 +537,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
                 "Firebase Application UID ${hostApplication.applicationInfo.uid} does not match " +
                     "the current process UID ${android.os.Process.myUid()}"
             }
-            sentinel.appendSessionLog(
-                "INFO",
-                "Firebase",
-                describeCrashlyticsBuildIdPolicy(hostApplication)
-            )
+            logDiagnostic("INFO", "Firebase", describeCrashlyticsBuildIdPolicy(hostApplication))
             val firebaseApp = initializeApp.invoke(null, hostApplication, options)
                 ?: error("FirebaseApp.initializeApp(Context, FirebaseOptions) returned null")
 
@@ -563,7 +570,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
                 "CrashlyticsCore.dataCollectionArbiter is null"
             }
 
-            sentinel.appendSessionLog(
+            logDiagnostic(
                 "INFO",
                 "Firebase",
                 "Initialized BTD6 Firebase options with host context=${storedContext.packageName}; " +
@@ -571,7 +578,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
             )
         } catch (t: Throwable) {
             val cause = unwrapInvocationTarget(t)
-            sentinel.appendSessionLog(
+            logDiagnostic(
                 "ERROR",
                 "Firebase",
                 "BTD6 Firebase preflight failed: ${cause.javaClass.simpleName}: ${cause.message}"
@@ -714,17 +721,15 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
     }
 
     private fun recordActivityLaunch(api: String, intent: Intent, requestCode: Int? = null) {
-        if (!::sentinel.isInitialized) return
         val target = intent.component?.flattenToShortString() ?: intent.`package` ?: "<implicit>"
         val action = intent.action?.let { "; action=$it" }.orEmpty()
         val request = requestCode?.let { "; requestCode=$it" }.orEmpty()
-        sentinel.appendSessionLog("INFO", "ActivityLaunch", "$api; target=$target$action$request")
+        logDiagnostic("INFO", "ActivityLaunch", "$api; target=$target$action$request")
     }
 
     private fun recordActivityLaunchFailure(api: String, intent: Intent, error: Exception) {
-        if (!::sentinel.isInitialized) return
         val target = intent.component?.flattenToShortString() ?: intent.`package` ?: "<implicit>"
-        sentinel.appendSessionLog(
+        logDiagnostic(
             "ERROR",
             "ActivityLaunch",
             "$api failed; target=$target; ${error.javaClass.simpleName}: ${error.message}"
@@ -774,7 +779,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
 
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        sentinel.appendSessionLog(
+        logDiagnostic(
             "INFO",
             "ActivityResult",
             "requestCode=$requestCode; resultCode=$resultCode; action=${data?.action}"
@@ -795,7 +800,7 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
         permissions: Array<out String>,
         grantResults: IntArray
     ) {
-        sentinel.appendSessionLog(
+        logDiagnostic(
             "INFO",
             "ActivityResult",
             "permission requestCode=$requestCode; permissions=${permissions.joinToString()}; results=${grantResults.joinToString()}"
