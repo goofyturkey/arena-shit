@@ -178,12 +178,16 @@ class GameHostActivity : Activity(), Choreographer.FrameCallback {
                 ?.take(24)
                 ?.joinToString {
                     "${it.name}[enabled=${it.enabled},exported=${it.exported}," +
-                        "authority=${it.authority},initOrder=${it.initOrder}]"
+                        "authority=${it.authority},initOrder=${it.initOrder}," +
+                        "metadata=${it.metaData?.keySet()?.sorted().orEmpty()}]"
                 }
                 .orEmpty()
             val services = packageInfo.services
                 ?.take(24)
-                ?.joinToString { "${it.name}[enabled=${it.enabled},exported=${it.exported}]" }
+                ?.joinToString {
+                    "${it.name}[enabled=${it.enabled},exported=${it.exported}," +
+                        "metadata=${it.metaData?.keySet()?.sorted().orEmpty()}]"
+                }
                 .orEmpty()
             val receivers = packageInfo.receivers
                 ?.take(24)
